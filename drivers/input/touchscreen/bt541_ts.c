@@ -44,9 +44,11 @@
 #include <linux/input/mt.h>
 #include <linux/of_gpio.h>
 #include <linux/power_supply.h>
+#include <linux/async.h>
 
 /* added header file */
 /* #define SUPPORTED_USE_DUAL_FW */
+#define SUPPORTED_USE_FW_WITH_LCD
 #ifdef SUPPORTED_USE_DUAL_FW
 #include "zinitix_bt541_firmware_00.h"
 #include "zinitix_bt541_firmware_01.h"
@@ -72,11 +74,15 @@ u8 *m_pFirmware[TSP_TYPE_COUNT] = {(u8 *)m_firmware_data_00, (u8 *)m_firmware_da
 u8 m_FirmwareIdx = 0;
 #define CHECK_HWID				1
 static void bt541_firmware_check(void);
+#elif defined(SUPPORTED_USE_FW_WITH_LCD)
+u8 m_FirmwareIdx = 0;
+#define CHECK_HWID				0
+static void bt541_firmware_check_with_lcd(void);
 #else
 #define CHECK_HWID				0
 #endif
 
-static bool ta_connected = 0;
+bool ta_connected = 0;
 #define ZINITIX_DEBUG				1
 #define ZINITIX_I2C_CHECKSUM			1
 #define TOUCH_BOOSTER				0
@@ -333,6 +339,7 @@ struct tsp_factory_info {
 struct tsp_raw_data {
 	s16 dnd_data[TSP_CMD_NODE_NUM];
 	s16 hfdnd_data[TSP_CMD_NODE_NUM];
+	s32 hfdnd_data_sum[TSP_CMD_NODE_NUM];
 	s16 delta_data[TSP_CMD_NODE_NUM];
 	s16 vgap_data[TSP_CMD_NODE_NUM];
 	s16 hgap_data[TSP_CMD_NODE_NUM];
@@ -362,6 +369,7 @@ static void module_on_slave(void *device_data);
 static void get_chip_vendor(void *device_data);
 static void get_chip_name(void *device_data);
 static void get_threshold(void *device_data);
+static void get_config_ver(void *device_data);
 static void get_x_num(void *device_data);
 static void get_y_num(void *device_data);
 static void not_support_cmd(void *device_data);
@@ -400,6 +408,7 @@ static struct tsp_cmd tsp_cmds[] = {
 	{TSP_CMD("get_fw_ver_bin", get_fw_ver_bin),},
 	{TSP_CMD("get_fw_ver_ic", get_fw_ver_ic),},
 	{TSP_CMD("get_threshold", get_threshold),},
+	{TSP_CMD("get_config_ver", get_config_ver),},
 	{TSP_CMD("module_off_master", module_off_master),},
 	{TSP_CMD("module_on_master", module_on_master),},
 	{TSP_CMD("module_off_slave", module_off_slave),},
@@ -485,7 +494,7 @@ struct point_info {
 
 #define	SEC_HFDND_N_COUNT			14
 #define	SEC_HFDND_U_COUNT			16
-#define	SEC_HFDND_FREQUENCY			54 /*300khz*/
+#define	SEC_HFDND_FREQUENCY			55 /*300khz*/
 /*---------------------------------------------------------------------*/
 struct capa_info {
 	u16	vendor_id;
@@ -812,6 +821,8 @@ static struct miscdevice touch_misc_device = {
 #define TOUCH_IOCTL_DONOT_TOUCH_EVENT		_IOW(TOUCH_IOCTL_BASE, 19, int)
 
 struct bt541_ts_info *misc_info;
+static u16 m_optional_mode = 0;
+static u16 m_prev_optional_mode = 0;
 
 #ifdef SUPPORTED_USE_DUAL_FW
 static void bt541_firmware_check(void)
@@ -836,8 +847,27 @@ static void bt541_firmware_check(void)
 }
 #endif
 
-static u16 m_optional_mode = 0;
-static u16 m_prev_optional_mode = 0;
+#ifdef SUPPORTED_USE_FW_WITH_LCD
+static void bt541_firmware_check_with_LCD(void)
+{
+	switch (boot_panel_id) {
+	case 0x534490: /*CPT pannel :GrandPrimeVE 3G*/
+		m_FirmwareIdx = 0;
+		dev_info(&misc_info->client->dev, "CPT pannel : touch tsp type = %d,  lcd_id = 0x%x\n", m_FirmwareIdx, boot_panel_id);
+		break;
+	case 0x53b810: /*BOE pannel :GrandPrimeVE LTE*/
+		m_FirmwareIdx = 1;
+		dev_info(&misc_info->client->dev, "BOE pannel : touch tsp type = %d,  lcd_id = 0x%x\n", m_FirmwareIdx, boot_panel_id);
+		break;
+	default:
+		m_FirmwareIdx = 0;
+		dev_info(&misc_info->client->dev, "default pannel : touch tsp type = %d,  lcd_id = 0x%x\n", m_FirmwareIdx, boot_panel_id);
+	}
+
+	m_optional_mode |= ((u16)m_FirmwareIdx << 5);
+}
+#endif
+
 static void bt541_set_optional_mode(struct bt541_ts_info *info, bool force)
 {
 	if (m_prev_optional_mode == m_optional_mode && !force)
@@ -1494,8 +1524,8 @@ static u8 ts_upgrade_firmware(struct bt541_ts_info *info,
 		zinitix_printk(KERN_ERR "cannot alloc verify buffer\n");
 		return false;
 	}
-#ifdef SUPPORTED_USE_DUAL_FW
-	if (read_data(client, BT541_MODULE_ID, (u8 *)&cap->module_id, 2) < 0)
+#ifdef SUPPORTED_USE_FW_WITH_LCD
+	if (read_data(client, BT541_MODULE_ID, (u8 *)&info->cap_info.module_id, 2) < 0)
 		dev_err(&client->dev, "Failed to read Modul ID\n");
 #endif
 retry_upgrade:
@@ -1543,6 +1573,38 @@ retry_upgrade:
 		zinitix_printk("failed to write nvm wp disable\n");
 		goto fail_upgrade;
 	}
+
+	// Mass Erase
+	//====================================================
+	if (write_reg(client, 0xc108, 0x0007) != I2C_SUCCESS) {
+		zinitix_printk("failed to write 0xc108 - 7\n");
+		goto fail_upgrade;
+	}
+
+	if (write_reg(client, 0xc109, 0x0000) != I2C_SUCCESS) {
+		zinitix_printk("failed to write 0xc109\n");
+		goto fail_upgrade;
+	}
+
+	if (write_reg(client, 0xc10A, 0x0000) != I2C_SUCCESS) {
+		zinitix_printk("failed to write nvm wp disable\n");
+		goto fail_upgrade;
+	}
+
+	if (write_cmd(client, 0xc10B) != I2C_SUCCESS) {
+		zinitix_printk("failed to write mass erease\n");
+		goto fail_upgrade;
+	}
+
+	msleep(20);
+
+	if (write_reg(client, 0xc108, 0x0008) != I2C_SUCCESS) {
+		zinitix_printk("failed to write 0xc108 - 8\n");
+		goto fail_upgrade;
+	}
+	// Mass Erase End
+	//====================================================
+
 
 	if (write_cmd(client, BT541_INIT_FLASH) != I2C_SUCCESS) {
 		zinitix_printk(KERN_INFO "failed to init flash\n");
@@ -1620,12 +1682,12 @@ retry_upgrade:
 			dev_err(&client->dev, "upgrade done, but firmware checksum fail. reg_val = %x\n", reg_val);
 			goto fail_upgrade;
 		}
-#ifdef SUPPORTED_USE_DUAL_FW
+#ifdef SUPPORTED_USE_FW_WITH_LCD
 		if (read_data(client, BT541_MODULE_ID, (u8 *)&reg_val, 2) < 0)
 			dev_err(&client->dev, "Failed to read Modul ID\n");
 		else {
-			if (cap->module_id != reg_val) {
-				write_reg(client, BT541_MODULE_ID, cap->module_id);
+			if (info->cap_info.module_id != reg_val) {
+				write_reg(client, BT541_MODULE_ID, info->cap_info.module_id);
 				write_reg(client, 0xc003, 0x0001);
 				write_reg(client, 0xc104, 0x0001);
 				udelay(100);
@@ -1633,6 +1695,12 @@ retry_upgrade:
 					goto fail_upgrade;
 
 				mdelay(1000);
+
+				if (write_cmd(client, BT541_SAVE_STATUS_CMD) != I2C_SUCCESS)
+					goto fail_upgrade;
+
+				mdelay(1000);
+
 				write_reg(client, 0xc003, 0x0000);
 				write_reg(client, 0xc104, 0x0000);
 			}
@@ -1844,8 +1912,17 @@ retry_init:
 		dev_err(&client->dev, "Failed to read hw id\n");
 		goto fail_init;
 	}
+
+	if (read_data(client, BT541_MODULE_ID, (u8 *)&cap->module_id, 2) < 0) {
+		dev_err(&client->dev, "Failed to read module id\n");
+		goto fail_init;
+	}
+
 #ifdef SUPPORTED_USE_DUAL_FW
 	bt541_firmware_check();
+#endif
+#ifdef  SUPPORTED_USE_FW_WITH_LCD
+	bt541_firmware_check_with_LCD();
 #endif
 	if (read_data(client, BT541_THRESHOLD, (u8 *)&cap->threshold, 2) < 0)
 		goto fail_init;
@@ -1932,10 +2009,10 @@ retry_init:
 		if (read_data(client, BT541_DATA_VERSION_REG,
 					(u8 *)&cap->reg_data_version, 2) < 0)
 			goto fail_init;
-#ifdef SUPPORTED_USE_DUAL_FW
 		if (read_data(client, BT541_HW_ID,
 					(u8 *)&cap->hw_id, 2) < 0)
 			goto fail_init;
+#ifdef SUPPORTED_USE_DUAL_FW
 		bt541_firmware_check();
 		if (read_data(client, BT541_VENDOR_ID,
 					(u8 *)&cap->vendor_id, 2) < 0)
@@ -2062,6 +2139,9 @@ fail_init:
 #ifdef SUPPORTED_USE_DUAL_FW
 		ts_check_hwid_in_fatal_state(info);
 		bt541_firmware_check();
+#endif
+#ifdef  SUPPORTED_USE_FW_WITH_LCD
+		bt541_firmware_check_with_LCD();
 #endif
 		if (ts_upgrade_firmware(info, m_firmware_data,
 					cap->ic_fw_size) == false) {
@@ -2567,16 +2647,13 @@ static void bt541_ts_late_resume(struct early_suspend *h)
 	if (mini_init_touch(info) == false)
 		goto fail_late_resume;
 
-	if (read_data(info->client, BT541_FIRMWARE_VERSION, (u8 *)&cap->fw_version, 2))
-		;
-	if (read_data(info->client, BT541_MINOR_FW_VERSION, (u8 *)&cap->fw_minor_version, 2))
-		;
-	if (read_data(info->client, BT541_DATA_VERSION_REG, (u8 *)&cap->reg_data_version, 2))
-		;
-	if (read_data(info->client, BT541_HW_ID, (u8 *)&cap->hw_id, 2))
-		;
-	if (read_data(info->client, BT541_VENDOR_ID, (u8 *)&cap->vendor_id, 2))
-		;
+	if (read_data(info->client, BT541_FIRMWARE_VERSION, (u8 *)&cap->fw_version, 2));
+	if (read_data(info->client, BT541_MINOR_FW_VERSION, (u8 *)&cap->fw_minor_version, 2));
+	if (read_data(info->client, BT541_DATA_VERSION_REG, (u8 *)&cap->reg_data_version, 2));
+	if (read_data(info->client, BT541_HW_ID, (u8 *)&cap->hw_id, 2));
+	if (read_data(info->client, BT541_VENDOR_ID, (u8 *)&cap->vendor_id, 2));
+	if (read_data(info->client, BT541_MODULE_ID, (u8 *)&cap->module_id, 2));
+
 #ifdef SUPPORTED_USE_DUAL_FW
 	bt541_firmware_check();
 #endif
@@ -2688,16 +2765,13 @@ static int bt541_ts_resume(struct device *dev)
 	if (mini_init_touch(info) == false)
 		dev_err(&client->dev, "Failed to resume\n");
 
-	if (read_data(client, BT541_FIRMWARE_VERSION, (u8 *)&cap->fw_version, 2))
-		;
-	if (read_data(client, BT541_MINOR_FW_VERSION, (u8 *)&cap->fw_minor_version, 2))
-		;
-	if (read_data(client, BT541_DATA_VERSION_REG, (u8 *)&cap->reg_data_version, 2))
-		;
-	if (read_data(client, BT541_HW_ID, (u8 *)&cap->hw_id, 2))
-		;
-	if (read_data(client, BT541_VENDOR_ID, (u8 *)&cap->vendor_id, 2))
-		;
+	if (read_data(client, BT541_FIRMWARE_VERSION, (u8 *)&cap->fw_version, 2));
+	if (read_data(client, BT541_MINOR_FW_VERSION, (u8 *)&cap->fw_minor_version, 2));
+	if (read_data(client, BT541_DATA_VERSION_REG, (u8 *)&cap->reg_data_version, 2));
+	if (read_data(client, BT541_HW_ID, (u8 *)&cap->hw_id, 2));
+	if (read_data(client, BT541_VENDOR_ID, (u8 *)&cap->vendor_id, 2));
+	if (read_data(client, BT541_MODULE_ID, (u8 *)&cap->module_id, 2));
+
 #ifdef SUPPORTED_USE_DUAL_FW
 	bt541_firmware_check();
 #endif
@@ -3169,6 +3243,31 @@ static void get_threshold(void *device_data)
 	return;
 }
 
+static void get_config_ver(void *device_data)
+{
+	struct bt541_ts_info *info = (struct bt541_ts_info *)device_data;
+	struct i2c_client *client = info->client;
+	struct tsp_factory_info *finfo = info->factory_info;
+	u16 module_id;
+	u8 temp[3];
+
+	set_default_result(info);
+
+	module_id = (u16)ntohs(*(u16 *)&info->cap_info.module_id);
+	snprintf(temp, sizeof(temp), "%s", (u8 *)&module_id);
+	snprintf(finfo->cmd_buff, sizeof(finfo->cmd_buff), "%s", temp);
+
+	set_cmd_result(info, finfo->cmd_buff,
+			strnlen(finfo->cmd_buff, sizeof(finfo->cmd_buff)));
+	finfo->cmd_state = OK;
+
+	dev_info(&client->dev, "%s: %s(%s)\n", __func__, finfo->cmd_buff,
+			(int)strnlen(finfo->cmd_buff, sizeof(finfo->cmd_buff)));
+
+	return;
+}
+
+
 static void module_off_master(void *device_data)
 {
 	return;
@@ -3455,11 +3554,11 @@ static void run_dnd_v_gap_read(void *device_data)
 			if (!next_val) {
 				raw_data->vgap_data[offset] = next_val;
 				continue;
-	}
+			}
 
 			if (next_val > cur_val)
 				val = 100 - ((cur_val * 100) / next_val);
-	else
+			else
 				val = 100 - ((next_val * 100) / cur_val);
 
 			printk("%d ", val);
@@ -3471,11 +3570,11 @@ static void run_dnd_v_gap_read(void *device_data)
 				y = j;
 				node_num = offset;
 				result = false;
-				}
+			}
 			raw_data->vgap_data[offset] = val;
-			}
+		}
 		printk("\n");
-			}
+	}
 
 	if (result) {
 		dev_info(&client->dev, "DND V Gap Pass\n");
@@ -3531,15 +3630,15 @@ static void run_dnd_h_gap_read(void *device_data)
 						raw_data->hgap_data[offset]
 							= next_val;
 						continue;
-			}
+					}
 
 					break;
-		}
-	}
+				}
+			}
 
 			if (next_val > cur_val)
 				val = 100 - ((cur_val * 100) / next_val);
-	else
+			else
 				val = 100 - ((next_val * 100) / cur_val);
 
 			printk("%d ", val);
@@ -3550,12 +3649,12 @@ static void run_dnd_h_gap_read(void *device_data)
 				x = i;
 				y = j;
 				node_num = offset;
-			result = false;
+				result = false;
 			}
 			raw_data->hgap_data[offset] = val;
 		}
 		printk("\n");
-		}
+	}
 
 	if (result) {
 		dev_info(&client->dev, "DND H Gap Pass\n");
@@ -3636,6 +3735,7 @@ static void get_dnd_v_gap(void *device_data)
 			finfo->cmd_buff, (int)strnlen(finfo->cmd_buff, sizeof(finfo->cmd_buff)));
 }
 
+#define DEF_RAW_DATA_CNT	10
 static void run_hfdnd_read(void *device_data)
 {
 	struct bt541_ts_info *info = (struct bt541_ts_info *)device_data;
@@ -3651,16 +3751,28 @@ static void run_hfdnd_read(void *device_data)
 #endif
 	set_default_result(info);
 
+	for (i = 0; i < TSP_CMD_NODE_NUM; i++)
+		raw_data->hfdnd_data_sum[i] = 0;
+
 	ts_set_touchmode2(TOUCH_DND_MODE);
-	get_raw_data(info, (u8 *)raw_data->hfdnd_data, 5);
+	for (i = 0; i < DEF_RAW_DATA_CNT; i++) {
+		get_raw_data(info, (u8 *)raw_data->hfdnd_data, 2);
+		write_cmd(misc_info->client, BT541_CLEAR_INT_STATUS_CMD);
+
+		for (j = 0; j < TSP_CMD_NODE_NUM; j++)
+			raw_data->hfdnd_data_sum[j] += raw_data->hfdnd_data[j];
+	}
 	ts_set_touchmode2(TOUCH_POINT_MODE);
+
+	for (i = 0; i < TSP_CMD_NODE_NUM; i++)
+		raw_data->hfdnd_data[i] = raw_data->hfdnd_data_sum[i] / DEF_RAW_DATA_CNT;
 
 	printk("HF DND start\n");
 
 	for (i = 0; i < x_num; i++) {
 		for (j = 0; j < y_num; j++) {
 			offset = (i * y_num) + j;
-			printk("%d ", raw_data->hfdnd_data[offset]);			
+			printk("%d ", raw_data->hfdnd_data[offset]);
 		}
 		printk("\n");
 	}
@@ -3695,7 +3807,7 @@ static void run_hfdnd_v_gap_read(void *device_data)
 
 	memset(raw_data->vgap_data, 0x00, TSP_CMD_NODE_NUM);
 
-	printk("HFDND V Gap start\n");
+	printk("HF DND V Gap start\n");
 
 	for (i = 0; i < x_num - 1; i++) {
 		for (j = 0; j < y_num; j++) {
@@ -3710,7 +3822,7 @@ static void run_hfdnd_v_gap_read(void *device_data)
 
 			if (next_val > cur_val)
 				val = 100 - ((cur_val * 100) / next_val);
-	else
+			else
 				val = 100 - ((next_val * 100) / cur_val);
 
 			printk("%d ", val);
@@ -3722,21 +3834,21 @@ static void run_hfdnd_v_gap_read(void *device_data)
 				y = j;
 				node_num = offset;
 				result = false;
-				}
+			}
 			raw_data->vgap_data[offset] = val;
-			}
+		}
 		printk("\n");
-			}
+	}
 
 	if (result) {
-		dev_info(&client->dev, "DND V Gap Pass\n");
+		dev_info(&client->dev, "HF DND V Gap Pass\n");
 		snprintf(finfo->cmd_buff, sizeof(finfo->cmd_buff), "OK\n");
 	} else {
-		dev_err(&client->dev, "DND V Gap Fail\n");
+		dev_err(&client->dev, "HF DND V Gap Fail\n");
 		snprintf(finfo->cmd_buff, sizeof(finfo->cmd_buff),
 				"Fail %d,%d,%d,%d\n",
 				node_num, 0, hfdnd_v_gap[x][y], fail_val);
-			}
+	}
 
 	set_cmd_result(info, finfo->cmd_buff,
 			strnlen(finfo->cmd_buff, sizeof(finfo->cmd_buff)));
@@ -3759,7 +3871,7 @@ static void run_hfdnd_h_gap_read(void *device_data)
 
 	memset(raw_data->hgap_data, 0x00, TSP_CMD_NODE_NUM);
 
-	printk("DND H Gap start\n");
+	printk("HF DND H Gap start\n");
 
 	for (i = 0; i < x_num ; i++) {
 		for (j = 0; j < y_num-1; j++) {
@@ -3782,15 +3894,15 @@ static void run_hfdnd_h_gap_read(void *device_data)
 						raw_data->hgap_data[offset]
 							= next_val;
 						continue;
-			}
+					}
 
 					break;
-		}
-	}
+				}
+			}
 
 			if (next_val > cur_val)
 				val = 100 - ((cur_val * 100) / next_val);
-	   else
+			else
 				val = 100 - ((next_val * 100) / cur_val);
 
 			printk("%d ", val);
@@ -3801,18 +3913,18 @@ static void run_hfdnd_h_gap_read(void *device_data)
 				x = i;
 				y = j;
 				node_num = offset;
-			result = false;
+				result = false;
 			}
 			raw_data->hgap_data[offset] = val;
 		}
 		printk("\n");
-		}
+	}
 
 	if (result) {
-		dev_info(&client->dev, "DND H Gap Pass\n");
+		dev_info(&client->dev, "HF DND H Gap Pass\n");
 		snprintf(finfo->cmd_buff, sizeof(finfo->cmd_buff), "OK\n");
 	} else {
-		dev_err(&client->dev, "DND H Gap Fail\n");
+		dev_err(&client->dev, "HF DND H Gap Fail\n");
 		snprintf(finfo->cmd_buff, sizeof(finfo->cmd_buff),
 				"Fail %d,%d,%d,%d\n",
 				node_num, 0, hfdnd_h_gap[x][y], fail_val);
@@ -4410,7 +4522,7 @@ static ssize_t show_enabled(struct device *dev, struct device_attribute
 	struct i2c_client *client = info->client;
 
 	int val =0;
-	
+
 	if(info->work_state == EALRY_SUSPEND || info->work_state == SUSPEND)
 		val =0;
 	else
@@ -5232,7 +5344,7 @@ static int bt541_ts_probe(struct i2c_client *client,
 			0, 255, 0, 0);
 #ifdef CONFIG_SEC_FACTORY
 	input_set_abs_params(info->input_dev, ABS_MT_PRESSURE,
-			0, 3000, 0, 0);	
+			0, 3000, 0, 0);
 #endif
 	input_set_abs_params(info->input_dev, ABS_MT_WIDTH_MAJOR,
 			0, 255, 0, 0);
@@ -5460,10 +5572,15 @@ static struct i2c_driver bt541_ts_driver = {
 
 extern unsigned int lpcharge;
 
+static void __init bt541_ts_init_async(void *dummy, async_cookie_t cookie)
+{
+	return i2c_add_driver(&bt541_ts_driver);
+}
+
 static int __init bt541_ts_init(void)
 {
 	if (!lpcharge)
-		return i2c_add_driver(&bt541_ts_driver);
+		async_schedule(bt541_ts_init_async, NULL);
 	else
 		return 0;
 }

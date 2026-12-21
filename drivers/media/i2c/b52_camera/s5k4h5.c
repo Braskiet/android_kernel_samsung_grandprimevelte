@@ -235,10 +235,10 @@ static int S5K4H5_read_data(struct v4l2_subdev *sd,
 
 		}	
 		
-		if (gVendor_ID[10] == 'M') {
+		if ((gVendor_ID[10] >= 'M')&&(gVendor_ID[10] <= 'Z')) {
 			cam_checkfw_factory = "OK";
 		} else {
-			cam_checkfw_factory = "NG";
+			cam_checkfw_factory = "NG_VER";
 		}
 
 		if (copy_to_user(paddr, &bank_grp1[0],
@@ -466,6 +466,7 @@ static int S5K4H5_s_power(struct v4l2_subdev *sd, int on)
 
 		if (check_load_firmware()) {
 			int distance =  0x0;
+			b52isp_enlarge_focus_landing_step(7, 0);
 			b52isp_set_focus_distance(distance, 0);
 		}
 

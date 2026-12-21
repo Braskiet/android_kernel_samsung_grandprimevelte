@@ -2418,13 +2418,17 @@ static int b52_sensor_config_flash(
 	return 0;
 }
 
+extern bool torch_status;
+
 static int b52_sensor_set_flash(
 		struct b52_sensor_flash *flash, int on, int pos)
 {
-	if (pos == 0)
-		ledtrig_flash_ctrl(on);
-	/*TBD add front camera flash support */
-	flash->flash_status = on;
+	if(torch_status == false) {
+		if (pos == 0)
+			ledtrig_flash_ctrl(on);
+		/*TBD add front camera flash support */
+		flash->flash_status = on;
+	}
 
 	return 0;
 }
@@ -2432,12 +2436,15 @@ static int b52_sensor_set_flash(
 static int b52_sensor_set_torch(
 		struct b52_sensor_flash *flash, int on, int pos)
 {
-	if (pos == 0)
-		ledtrig_torch_ctrl(on);
-	else
-		ledtrig_ftorch_ctrl(on);
-	/*TBD add front camera torch support */
-	flash->flash_status = on;
+	if(torch_status == false) {
+		if (pos == 0)
+			ledtrig_torch_ctrl(on);
+		else
+			ledtrig_ftorch_ctrl(on);
+		/*TBD add front camera torch support */
+		flash->flash_status = on;
+	}
+
 
 	return 0;
 }

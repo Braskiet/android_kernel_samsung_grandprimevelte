@@ -941,6 +941,8 @@ extern void b52isp_set_ddr_threshold(struct work_struct *work, int up);
 
 #define REG_FW_FOCUS_POS            (0x1ea)
 #define REG_FW_FOCUS_MAN_STATUS     (0x1dc)
+#define REG_FW_FOCUS_LANDING_TO_ZERO_STEP   (0x1d0)
+#define REG_FW_FOCUS_LANDING_TO_ZERO_POS    (0x1d4)
 
 #define REG_ISP_LSC_PHASE		(0x331e9)
 	#define LSC_MIRR		(0x1)

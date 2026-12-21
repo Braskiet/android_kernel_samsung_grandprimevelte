@@ -873,17 +873,14 @@ static const int ev_bias_offset[] = {
 	0x16, 0x2C, 0x53, 0x7A, 0x4B, 0x5A
 };
 
-static const int ev_ext_offset[] = {
-	0x03, 0x05, 0x0B, 0x0F, 0x14, 0x1A, 0x20,
-	0x20, 0x20, 0x20, 0x20, 0x20, 0x20
-};
-
 static int b52isp_ctrl_set_expo_bias(int idx, int id, struct b52_sensor *sensor)
 {
 	int low_target;
 	int high_target;
 	int offset;
 	char ev_ext;
+	int def_slow_step_thresh = 0x20;
+	int ev_target;
 	u32 base = FW_P1_REG_BASE + id * FW_P1_P2_OFFSET;
 
 	/* get the blue print value */
@@ -891,6 +888,7 @@ static int b52isp_ctrl_set_expo_bias(int idx, int id, struct b52_sensor *sensor)
 		low_def[id] = b52_readb(base + REG_FW_AEC_TARGET_LOW);
 		high_def[id] = b52_readb(base + REG_FW_AEC_TARGET_HIGH);
 	}
+	ev_target = (low_def[id] + high_def[id]) >> 1;
 
 	if (idx >= ARRAY_SIZE(ev_bias_qmenu)) {
 			pr_err("exposure bias value %d is wrong\n", idx);
@@ -902,12 +900,14 @@ static int b52isp_ctrl_set_expo_bias(int idx, int id, struct b52_sensor *sensor)
 	offset = ev_bias_offset[idx];
 
 	/* (low_def[id]+ high_def[id])/2+(EV offset) */
-	low_target = ((low_def[id] + high_def[id]) >> 1) + offset;
+	low_target = ev_target + offset;
 	low_target = clamp(low_target, 0, 0xFF);
 	high_target = low_target;
 	b52_writeb(base + REG_FW_AEC_TARGET_LOW, low_target);
 	b52_writeb(base + REG_FW_AEC_TARGET_HIGH, high_target);
-	ev_ext = ev_ext_offset[idx];
+	ev_ext = def_slow_step_thresh;
+	if (offset < 0 && ev_target != 0)
+		ev_ext = def_slow_step_thresh * low_target / ev_target;
 	b52_writeb(base + REG_FW_AEC_TARGET_EV, ev_ext);
 	if (idx == 2 || idx == 3)
 		b52_writeb(base + REG_FW_AEC_STABLE_RANGE1, 0x02);
@@ -1442,6 +1442,19 @@ static int b52isp_af_run(struct v4l2_rect *r,
 
 	return 0;
 }
+
+int b52isp_enlarge_focus_landing_step(int ratio, int id)
+{
+	u32 base = FW_P1_REG_AF_BASE + id * FW_P1_P2_AF_OFFSET;
+
+	/* to reduce the close time, we need to enlarge step */
+	if (ratio > 0)
+		b52_writew(base + REG_FW_FOCUS_LANDING_TO_ZERO_STEP,
+				b52_readw(base + REG_FW_FOCUS_LANDING_TO_ZERO_POS) / ratio);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(b52isp_enlarge_focus_landing_step);
 
 #define TRY_TIMES_MAX 100
 /* only used in manual mode*/

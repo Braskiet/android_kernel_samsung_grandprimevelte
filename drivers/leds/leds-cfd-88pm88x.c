@@ -23,6 +23,7 @@
 #include <linux/gpio.h>
 #include <linux/delay.h>
 #include <linux/power_supply.h>
+#include <linux/wakelock.h>
 
 /* common register PM886 and PM880 */
 #define PM88X_CFD_CONFIG1		(0x60)
@@ -51,9 +52,11 @@
 #define PM88X_BST_HSOC_OFFSET		(5)
 #define PM88X_BST_HSOC_MASK		(0x7 << PM88X_BST_HSOC_OFFSET)
 #define PM88X_BST_HSOC_SET_2P5A		(0x5 << PM88X_BST_HSOC_OFFSET)
+#define PM88X_BST_HSOC_SET_3A		(0x6 << PM88X_BST_HSOC_OFFSET)
 #define PM88X_BST_LSOC_OFFSET		(1)
 #define PM88X_BST_LSOC_MASK		(0x7 << PM88X_BST_LSOC_OFFSET)
 #define PM88X_BST_LSOC_SET_3A		(0x4 << PM88X_BST_LSOC_OFFSET)
+#define PM88X_BST_LSOC_SET_4A		(0x6 << PM88X_BST_LSOC_OFFSET)
 #define PM88X_BST_HSZC_OFFSET		(5)
 #define PM88X_BST_HSZC_MASK		(0x3 << PM88X_BST_HSZC_OFFSET)
 
@@ -85,6 +88,7 @@
 #define PM88X_MAX_SAFE_TORCH_CURRENT	(PM88X_MAX_TORCH_CURRENT - 200)		/* mA */
 
 #define PM88X_BST_VSET_5P25V		(0x6 << PM88X_BST_VSET_OFFSET)
+#define PM88X_BST_VSET_4P75V		(0x4 << PM88X_BST_VSET_OFFSET)
 #define PM88X_BST_OV_SET_MASK		(0x3 << 1)
 #define PM88X_BST_OV_SET_6V		(0x3 << 1)
 #define PM88X_BST_OV_SET_5V		(0x2 << 1)
@@ -112,6 +116,7 @@
 #define PM886_CFOUT_OV_EN_OFFSET	(3)
 #define PM886_CFOUT_OV_EN_MASK		(0x1 << PM886_CFOUT_OV_EN_OFFSET)
 
+#define PM88X_BST_TON_SET		(0x3 << 6)
 #define PM886_CURRENT_LEVEL_STEPS	50
 
 /* PM880 specific register */
@@ -176,6 +181,8 @@ static unsigned int flash_current_cap(unsigned int step)
 	cap -= cap % step;
 	return cap < step ? step : cap;
 }
+
+bool torch_status;
 struct pm88x_led {
 	struct led_classdev cdev;
 	struct work_struct work;
@@ -185,6 +192,7 @@ struct pm88x_led {
 	struct pm88x_chip *chip;
 	struct mutex lock;
 #define MFD_NAME_SIZE		(40)
+	struct wake_lock wake_lock;
 	char name[MFD_NAME_SIZE];
 
 	unsigned int brightness;
@@ -205,8 +213,6 @@ struct pm88x_led *g_led = NULL;
 
 static char *supply_interface[] = {
 	"sec-charger",
-	"ac",
-	"usb",
 };
 
 static void pm88x_led_bright_set(struct led_classdev *cdev, enum led_brightness value);
@@ -394,6 +400,7 @@ static void torch_on(struct pm88x_led *led)
 	 * chip register so it can remain on */
 	jiffies = msecs_to_jiffies(5000);
 	schedule_delayed_work(&led->delayed_work, jiffies);
+	wake_lock(&led->wake_lock);
 }
 
 static void cfd_pls_off(struct pm88x_led *led)
@@ -423,6 +430,7 @@ static void cfd_pls_off(struct pm88x_led *led)
 		gpio_direction_output(led->cf_en, 0);
 
 	mutex_unlock(&led->lock);
+	wake_unlock(&led->wake_lock);
 }
 
 static void pm88x_flash_off(struct work_struct *work)
@@ -445,7 +453,7 @@ static void strobe_flash(struct pm88x_led *led)
 	struct pm88x_chip *chip;
 	struct power_supply *psy;
 	union power_supply_propval val;
-	int i, ret, chg_online = 0;
+	int i, ret, chg_status, chg_online = 0;
 	unsigned int brightness, cap;
 	chip = led->chip;
 
@@ -472,12 +480,13 @@ static void strobe_flash(struct pm88x_led *led)
 		if (!psy || !psy->get_property)
 			continue;
 		ret = psy->get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val);
-		if (ret >= 0 && val.intval) {
+		regmap_read(chip->battery_regmap, PM88X_CHG_STATUS2, &chg_status);
+		if (ret >= 0 && (chg_status & 0x8)) {
 			chg_online = val.intval;
 			break;
 		}
 	}
-
+	
 	printk("psy->name = %s,chg_online = %d \n",psy->name,chg_online);
 	/* while USB/CHG present block charging */
 	if (psy && psy->set_property) {
@@ -502,7 +511,7 @@ static void strobe_flash(struct pm88x_led *led)
 			regmap_update_bits(chip->battery_regmap, PM88X_CLS_CONFIG1,
 					PM886_CFOUT_OV_EN_MASK, 0x0);
 			regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG1,
-					PM88X_BST_VSET_MASK, PM88X_BST_VSET_5P25V);
+					PM88X_BST_VSET_MASK, PM88X_BST_VSET_4P75V);
 			/* unlock test page & force booster configuration */
 			regmap_write(chip->base_regmap, 0x1F, 0x1);
 			regmap_write(chip->test_regmap, 0x40, 0x0);
@@ -519,11 +528,11 @@ static void strobe_flash(struct pm88x_led *led)
 			regmap_update_bits(chip->battery_regmap, PM886_CFD_CONFIG3,
 				PM88X_CF_BITMASK_MODE, PM88X_SELECT_FLASH_MODE);
 			regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG6,
-				PM88X_BST_ILIM_DIS, 0);
+				PM88X_BST_ILIM_DIS, PM88X_BST_ILIM_DIS);
 			break;
 		case PM880:
 			regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG1,
-					PM880_BST_VSET_MASK, PM88X_BST_VSET_5P25V);
+					PM880_BST_VSET_MASK, PM88X_BST_VSET_4P75V);
 			regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG2,
 					PM880_BST_RAMP_DIS_MASK, PM880_BST_RAMP_DIS_EN);
 			regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG5,
@@ -571,7 +580,7 @@ static void strobe_flash(struct pm88x_led *led)
 		case PM886:
 			if (led->brightness > 400) {
 				regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG6,
-						PM88X_BST_ILIM_DIS, 0);
+						PM88X_BST_ILIM_DIS, PM88X_BST_ILIM_DIS);
 			} else {
 				regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG6,
 						PM88X_BST_ILIM_DIS, PM88X_BST_ILIM_DIS);
@@ -665,15 +674,13 @@ static void strobe_flash(struct pm88x_led *led)
 				regmap_update_bits(chip->battery_regmap, PM88X_CLS_CONFIG1,
 						PM886_CFOUT_OV_EN_MASK, PM886_CFOUT_OV_EN_MASK);
 				regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG1,
-						PM88X_BST_VSET_MASK,
-						(led->cfd_bst_vset << PM88X_BST_VSET_OFFSET));
+						PM88X_BST_VSET_MASK, PM88X_BST_VSET_4P75V);
 			} else {
 				regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG2,
 						PM880_BST_RAMP_DIS_MASK, 0);
 
 				regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG1,
-						PM880_BST_VSET_MASK,
-						(led->cfd_bst_vset << PM88X_BST_VSET_OFFSET));
+						PM880_BST_VSET_MASK, PM88X_BST_VSET_4P75V);
 			}
 
 			/* lock test page */
@@ -1194,13 +1201,17 @@ static int pm88x_setup(struct platform_device *pdev, struct pm88x_led_pdata *pda
 		if (ret)
 			return ret;
 	}
-	/* set booster high-side to 2.5A and low-side to 3A */
+	ret = regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG3,
+			PM88X_BST_TON_SET, PM88X_BST_TON_SET);
+	if (ret)
+		return ret;
+	/* set booster high-side to 3A and low-side to 4A */
 	ret = regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG4,
-			PM88X_BST_HSOC_MASK, PM88X_BST_HSOC_SET_2P5A);
+			PM88X_BST_HSOC_MASK, PM88X_BST_HSOC_SET_3A);
 	if (ret)
 		return ret;
 	ret = regmap_update_bits(chip->battery_regmap, PM88X_BST_CONFIG4,
-			PM88X_BST_LSOC_MASK, PM88X_BST_LSOC_SET_3A);
+			PM88X_BST_LSOC_MASK, PM88X_BST_LSOC_SET_4A);
 	if (ret)
 		return ret;
 
@@ -1303,10 +1314,14 @@ static ssize_t rear_flash_store(struct device *dev,
 	led->cf_en = en_value;
 	//led->id = PM88X_TORCH_LED;
 	led->brightness = 127;
-	if(en_value)
+	if(en_value){
+		torch_status = true;
 		ledtrig_torch_ctrl(en_value);
-	else
+	}
+	else{
+		torch_status = false;
 		ledtrig_torch_ctrl(en_value);
+	}
 	mutex_unlock(&led->lock);
 	return size;
 }
@@ -1408,6 +1423,7 @@ static int pm88x_led_probe(struct platform_device *pdev)
 		 * layer request
 		 */
 		led->force_max_current = pdata->torch_force_max_current;
+		wake_lock_init(&led->wake_lock, WAKE_LOCK_SUSPEND, "torch_wl");
 		break;
 	case PM88X_NO_LED:
 	default:

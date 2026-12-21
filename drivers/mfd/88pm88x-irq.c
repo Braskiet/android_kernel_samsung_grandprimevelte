@@ -65,13 +65,6 @@
 #define PM88X_CC_INT_ENA4		(1 << 6)
 #define PM88X_RSVED7_INT_ENA4		(1 << 7)
 
-#define PM88X_MISC_CONFIG2		(0x15)
-#define PM88X_INV_INT			(1 << 0)
-#define PM88X_INT_CLEAR			(1 << 1)
-#define PM88X_INT_RC			(0 << 1)
-#define PM88X_INT_WC			(1 << 1)
-#define PM88X_INT_MASK_MODE		(1 << 2)
-
 static const struct regmap_irq pm88x_irqs[] = {
 	/* INT0 */
 	[PM88X_IRQ_ONKEY] = {.reg_offset = 0, .mask = PM88X_ONKEY_INT_ENA1,},

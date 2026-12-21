@@ -27,6 +27,7 @@
 #define PM88X_LONKEY_RST		(1 << 3)
 
 #define PM88X_WDOG			(0x1d)
+#define PM88X_WD_EN			(0)
 
 #define PM88X_LOWPOWER2			(0x21)
 #define PM88X_LOWPOWER4			(0x23)
@@ -59,12 +60,28 @@
 
 #define PM88X_RTC_ALARM_CTRL1		(0xd0)
 #define PM88X_ALARM_WAKEUP		(1 << 4)
+#define PM88X_WD_PIN_DIS		(1 << 6)
 #define PM88X_USE_XO			(1 << 7)
 
 #define PM88X_AON_CTRL2			(0xe2)
 #define PM88X_AON_CTRL3			(0xe3)
 #define PM88X_AON_CTRL4			(0xe4)
 #define PM88X_AON_CTRL7			(0xe7)
+
+#define PM88X_MISC_CONFIG2		(0x15)
+#define PM88X_INV_INT			(1 << 0)
+#define PM88X_INT_CLEAR			(1 << 1)
+#define PM88X_INT_RC			(0 << 1)
+#define PM88X_INT_WC			(1 << 1)
+#define PM88X_INT_MASK_MODE		(1 << 2)
+#define PM88X_WD_TIMER_ACT_MASK 	(7 << 3)
+#define PM88X_WD_TIMER_ACT_1S		(0 << 3)
+#define PM88X_WD_TIMER_ACT_4S		(2 << 3)
+
+#define PM88X_FAULT_WU_EN		(1 << 2)
+#define PM88X_FAULT_WU			(1 << 3)
+
+#define PM88X_PWR_HOLD			(1 << 7)
 
 /* 0xea, 0xeb, 0xec, 0xed are reserved by RTC */
 #define PM88X_RTC_SPARE5		(0xee)

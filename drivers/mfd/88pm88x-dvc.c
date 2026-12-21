@@ -29,8 +29,6 @@
 #define PM880_BUCK7_VOUT		(0xb8)
 
 /* to enable dvc*/
-#define PM88X_PWR_HOLD			(1 << 7)
-
 #define BUCK_MIN_VOLT			(600000)
 #define BUCK_MAX_VOLT			(1587500)
 #define BUCK_STEP			(12500)

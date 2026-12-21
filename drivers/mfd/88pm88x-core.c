@@ -738,6 +738,107 @@ out:
 	return ret;
 }
 
+static int i2c_raw_update_bits_mask(u8 reg, u8 value, u8 mask)
+{
+	int ret;
+	u8 data, buf[2];
+
+	/* only for base page */
+	struct i2c_client *client = pm88x_get_chip()->client;
+	struct i2c_msg msgs[] = {
+		{
+			.addr = client->addr,
+			.flags = 0,
+			.len = 1,
+			.buf = buf,
+		},
+		{
+			.addr = client->addr,
+			.flags = I2C_M_RD,
+			.len = 1,
+			.buf = &data,
+		},
+	};
+
+	/*
+	 * I2C pins may be in non-AP pinstate, and __i2c_transfer
+	 * won't change it back to AP pinstate like i2c_transfer,
+	 * so change i2c pins to AP pinstate explicitly here.
+	 */
+	i2c_pxa_set_pinstate(client->adapter, "default");
+
+	/*
+	 * set i2c to pio mode
+	 * for in power off sequence, irq has been disabled
+	 */
+	i2c_set_pio_mode(client->adapter, 1);
+
+	/* 1. read the original value */
+	buf[0] = reg;
+	ret = __i2c_transfer(client->adapter, msgs, 2);
+	if (ret < 0) {
+		pr_err("%s read register fails...\n", __func__);
+		WARN_ON(1);
+		goto out;
+	}
+
+	data &= ~(mask);
+	/* 2. update value */
+	msgs[0].addr = client->addr;
+	msgs[0].flags = 0;
+	msgs[0].len = 2;
+	msgs[0].buf[0] = reg;
+	msgs[0].buf[1] = data | value;
+	ret = __i2c_transfer(client->adapter, msgs, 1);
+	if (ret < 0) {
+		pr_err("%s write data fails: ret = %d\n", __func__, ret);
+		WARN_ON(1);
+	}
+out:
+	return ret;
+}
+
+static int i2c_raw_write_bits(u8 reg, u8 value)
+{
+	int ret;
+	u8 buf[2];
+
+	/* only for base page */
+	struct i2c_client *client = pm88x_get_chip()->client;
+	struct i2c_msg msgs[] = {
+		{
+			.addr = client->addr,
+			.flags = 0,
+			.len = 2,
+			.buf = buf,
+		},
+	};
+
+	/*
+	 * I2C pins may be in non-AP pinstate, and __i2c_transfer
+	 * won't change it back to AP pinstate like i2c_transfer,
+	 * so change i2c pins to AP pinstate explicitly here.
+	 */
+	i2c_pxa_set_pinstate(client->adapter, "default");
+
+	/*
+	 * set i2c to pio mode
+	 * for in power off sequence, irq has been disabled
+	 */
+	i2c_set_pio_mode(client->adapter, 1);
+
+	/* update value */
+	msgs[0].buf[0] = reg;
+	msgs[0].buf[1] = value;
+	ret = __i2c_transfer(client->adapter, msgs, 1);
+	if (ret < 0) {
+		pr_err("%s write data fails: ret = %d\n", __func__, ret);
+		WARN_ON(1);
+	}
+
+	return ret;
+}
+
 #ifdef CONFIG_SEC_DEBUG
 static int i2c_raw_update_bits_gpadc_sec(u8 reg, u8 value)
 {
@@ -781,6 +882,8 @@ static int i2c_raw_update_bits_gpadc_sec(u8 reg, u8 value)
 }
 #endif
 
+extern bool ta_connected;
+
 void pm88x_power_off(void)
 {
 	int ret;
@@ -793,7 +896,49 @@ void pm88x_power_off(void)
 	if (ret < 0)
 		pr_err("%s sec boot cause power off fails", __func__);
 #endif
+#ifdef CONFIG_PMICWD_POWERONOFF
+	if (ta_connected) {
+		//pr_info("begin to PMIC watchdog reset\n");
+		/* 1.Enable WD_PIN_DIS field */
+		ret = i2c_raw_update_bits(PM88X_RTC_ALARM_CTRL1, PM88X_WD_PIN_DIS);
+		if (ret < 0) {
+			pr_err("%s fail to update PM886_RTC_ALARM_CTRL1\n", __func__);
+			goto p_off;
+		}
+		/* 2.set WD timer counter as 1024 ms */
+		ret = i2c_raw_update_bits_mask(PM88X_MISC_CONFIG2, PM88X_WD_TIMER_ACT_1S,
+				PM88X_WD_TIMER_ACT_MASK);
+		if (ret < 0) {
+			pr_err("%s fail to update PM886_MISC_CONFIG2\n", __func__);
+			goto p_off;
+		}
+		/* 3.disable FAULT_WU and Enable FAULT_WU_EN */
+		ret = i2c_raw_update_bits_mask(PM88X_AON_CTRL7, PM88X_FAULT_WU_EN,
+				PM88X_FAULT_WU);
+		if (ret < 0) {
+			pr_err("%s fail to update PM886_AON_CTRL7\n", __func__);
+			goto p_off;
+		}
+		/* 4.Issue SW power down */
+		ret = i2c_raw_update_bits(PM88X_MISC_CONFIG1, PM88X_PWR_HOLD);
+		if (ret < 0) {
+			pr_err("%s fail to update PM886_MISC_CONFIG1\n", __func__);
+			goto p_off;
+		}
+		/* 5.enable PMIC WD */
+		//pr_info("Enable PMIC WatchDog reset\n");
+		ret = i2c_raw_write_bits(PM88X_WDOG, PM88X_WD_EN);
+		if (ret < 0) {
+			pr_err("%s fail to update PM886_WDOG\n", __func__);
+			goto p_off;
+		}
+		/* wait for reset */
+		for (;;)
+			cpu_relax();
+	}
 
+p_off:
+#endif
 	pr_info("begin to power off system.");
 	ret = i2c_raw_update_bits(PM88X_MISC_CONFIG1, PM88X_SW_PDOWN);
 	if (ret < 0)
@@ -919,5 +1064,46 @@ int pm88x_reboot_notifier_callback(struct notifier_block *this,
 	 * which is 0 in this case
 	 */
 #endif
+#ifdef CONFIG_PMICWD_POWERONOFF
+	if (code != SYS_POWER_OFF) {
+		pr_info("enable PMIC watchdog\n");
+		/* 1.Enable WD_PIN_DIS field */
+		regmap_read(chip->base_regmap, PM88X_RTC_ALARM_CTRL1, &data);
+		//pr_info("PM886_RTC_ALARM_CTRL1 Reg(0x%02x) is 0x%02x\n", PM886_RTC_ALARM_CTRL1, data);
+		data |= PM88X_WD_PIN_DIS;
+		regmap_write(chip->base_regmap, PM88X_RTC_ALARM_CTRL1, data);
+
+		/* 2.set WD timer counter as 4s */
+		regmap_read(chip->base_regmap, PM88X_MISC_CONFIG2, &data);
+		//pr_info("PM886_MISC_CONFIG2 Reg(0x%02x) is 0x%02x\n", PM886_MISC_CONFIG2, data);
+		data &= ~(PM88X_WD_TIMER_ACT_MASK);
+		data |= PM88X_WD_TIMER_ACT_4S;
+		regmap_write(chip->base_regmap,
+				PM88X_MISC_CONFIG2, data);
+		//pr_info("0x%02x is written to PM886_MISC_CONFIG2 Reg(0x%02x)\n", data, PM886_MISC_CONFIG2);
+
+		/* 3.disable FAULT_WU and Enable FAULT_WU_EN */
+		regmap_read(chip->base_regmap, PM88X_AON_CTRL7, &data);
+		//pr_info("PM886_AON_CTRL7 Reg(0x%02x) is 0x%02x\n", PM886_AON_CTRL7, data);
+		data &= ~(PM88X_FAULT_WU);
+		data |= PM88X_FAULT_WU_EN;
+		regmap_write(chip->base_regmap,
+				PM88X_AON_CTRL7, data);
+		//pr_info("0x%02x is written to PM886_AON_CTRL7 Reg(0x%02x)\n", data, PM886_AON_CTRL7);
+
+		/* 4.Issue SW power down */
+		regmap_read(chip->base_regmap, PM88X_MISC_CONFIG1, &data);
+		//pr_info("PM886_MISC_CONFIG1 Reg(0x%02x) is 0x%02x\n", PM886_MISC_CONFIG1, data);
+		data |= PM88X_PWR_HOLD;
+		regmap_write(chip->base_regmap, PM88X_MISC_CONFIG1, data);
+
+		/* 5.enable PMIC WD */
+		regmap_write(chip->base_regmap, PM88X_WDOG,
+				PM88X_WD_EN);
+		regmap_read(chip->base_regmap, PM88X_WDOG, &data);
+		//pr_info("WATCHDOG Reg(0x%02x) is 0x%02x\n", PM886_WDOG, data);
+	}
+#endif
+
 	return 0;
 }

@@ -21,6 +21,9 @@
 #include <linux/io.h>
 
 #include <asm/system_misc.h>
+#ifdef CONFIG_SEC_DEBUG
+#include <linux/sec-debug.h>
+#endif
 
 #define REBOOT_TIME (0x20)
 #define MPMU_APRR	(0x1020)
@@ -84,21 +87,25 @@ static void do_pxa_reset(enum reboot_mode mode, const char *cmd)
 {
 	u32 backup;
 	int i;
-
-	if (cmd && (!strcmp(cmd, "recovery")
-		|| !strcmp(cmd, "bootloader") || !strcmp(cmd, "boot")
-		|| !strcmp(cmd, "product") || !strcmp(cmd, "prod")
-		|| !strcmp(cmd, "fastboot") || !strcmp(cmd, "fast"))) {
-		for (i = 0, backup = 0; i < 4; i++) {
-			backup <<= 8;
-			backup |= *(cmd + i);
+#if defined(CONFIG_SEC_DEBUG) && defined(CONFIG_PMICWD_POWERONOFF)
+	if(sec_debug_panic == 1)
+#endif
+	{
+		if (cmd && (!strcmp(cmd, "recovery")
+			|| !strcmp(cmd, "bootloader") || !strcmp(cmd, "boot")
+			|| !strcmp(cmd, "product") || !strcmp(cmd, "prod")
+			|| !strcmp(cmd, "fastboot") || !strcmp(cmd, "fast"))) {
+			for (i = 0, backup = 0; i < 4; i++) {
+				backup <<= 8;
+				backup |= *(cmd + i);
+			}
+			do {
+				writel(backup, rtc_br0_reg);
+			} while (readl(rtc_br0_reg) != backup);
 		}
-		do {
-			writel(backup, rtc_br0_reg);
-		} while (readl(rtc_br0_reg) != backup);
-	}
 
-	pxa_wdt_reset(wdt_base, mpmu_base);
+		pxa_wdt_reset(wdt_base, mpmu_base);
+	}
 
 	/* Give a grace period for failure to restart of 1s */
 	mdelay(1000);

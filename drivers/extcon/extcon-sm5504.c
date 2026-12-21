@@ -67,6 +67,7 @@ struct sm5504_muic_info {
 #define CTRL_DEF_INT			0xE5
 
 static struct sm5504_muic_info *info_api;
+static int bcd_scan;
 
 /* Default value of SM5504 register to bring up MUIC device. */
 static struct reg_default sm5504_reg_defaults[] = {
@@ -87,7 +88,7 @@ static struct reg_default sm5504_reg_defaults[] = {
 			| SM5504_REG_INTM1_ADC_CHG_EVENT_MASK,
 	}, {
 		.reg = SM5504_REG_INTMASK2,
-		.def = SM5504_REG_INTM2_RID_CHARGER_MASK
+		.def = !SM5504_REG_INTM2_RID_CHARGER_MASK
 			| !SM5504_REG_INTM2_UVLO_MASK
 			| SM5504_REG_INTM2_POR_MASK
 			| !SM5504_REG_INTM2_OVP_FET_MASK
@@ -345,50 +346,81 @@ static void sm5504_chargepump(struct sm5504_muic_info *info, bool enable)
 static unsigned sm5504_detect_cable(struct sm5504_muic_info *info)
 {
 	int cable_idx = SM5504_CABLE_NONE;
-	u8 devt1, devt2, adc;
+	u8 devt1, devt2, adc, chg_type;
+	u8 regctrl1;
 
 	read_reg(info, SM5504_REG_DEV_TYPE1, &devt1);
 	read_reg(info, SM5504_REG_DEV_TYPE2, &devt2);
 	read_reg(info, SM5504_REG_ADC, &adc);
+	read_reg(info, SM5504_REG_CHG_TYPE, &chg_type);
 
-	if (devt1 & SM5504_REG_DEV_TYPE1_USB_OTG_MASK)
-		cable_idx = SM5504_CABLE_OTG;
-	else if (devt1 & SM5504_REG_DEV_TYPE1_USB_SDP_MASK) {
-		/* LG A1401, A1357 Charger */
-		if (info->intr1 & INT1_DCD_OUT && info->intr2 & INT2_RID_CHARGER)
-			cable_idx = SM5504_CABLE_OTHER_CHARGER;
+	if (bcd_scan) {
+		bcd_scan = 0;
+		dev_info(info->dev, "BCD Scan end chg_type = 0x%x\n", chg_type);
+		if (chg_type == SM5504_REG_CHG_TYPE_DCP_MASK)
+			cable_idx = SM5504_CABLE_DCP;
 		else
 			cable_idx = SM5504_CABLE_USB;
-	}
-	else if (devt1 & SM5504_REG_DEV_TYPE1_UART_MASK) {
-		if (!(info->intr2 & INT2_UVLO))
-			cable_idx = SM5504_CABLE_UNKNOWN_VB;
-		else
-			cable_idx = SM5504_CABLE_UART;
-	}
-	else if (devt1 & SM5504_REG_DEV_TYPE1_CAR_KIT_CHARGER_MASK)
-		cable_idx = SM5504_CABLE_CARKIT_T1;
-	else if (devt1 & SM5504_REG_DEV_TYPE1_USB_CDP_MASK)
-		cable_idx = SM5504_CABLE_CDP;
-	else if (devt1 & SM5504_REG_DEV_TYPE1_USB_DCP_MASK)
-		cable_idx = SM5504_CABLE_DCP;
-	else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_USB_ON_MASK)
-		cable_idx = SM5504_CABLE_JIG_USB_ON;
-	else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_USB_OFF_MASK)
-		cable_idx = SM5504_CABLE_JIG_USB_OFF;
-	else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_UART_ON_MASK)
-		cable_idx = SM5504_CABLE_JIG_UART_ON;
-	else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_UART_OFF_MASK)
-		cable_idx = SM5504_CABLE_JIG_UART_OFF;
-	else if (devt2 & SM5504_REG_DEV_TYPE2_UNKNOWN_ACC_MASK) {
-		if (adc == SM5504_365K_ADC)
-			cable_idx = SM5504_CABLE_DESKTOP_DOCK;
-		else if (!(info->intr2 & INT2_UVLO))
-			cable_idx = SM5504_CABLE_UNKNOWN_VB;
-		else
-			cable_idx = SM5504_CABLE_UNKNOWN;
+	} else {
+		if (devt1 & SM5504_REG_DEV_TYPE1_USB_OTG_MASK)
+			cable_idx = SM5504_CABLE_OTG;
+		else if (devt1 & SM5504_REG_DEV_TYPE1_USB_SDP_MASK) {
+			/* LG A1401, A1357 Charger */
+			if (info->intr1 & INT1_DCD_OUT && info->intr2 & INT2_RID_CHARGER)
+				cable_idx = SM5504_CABLE_OTHER_CHARGER;
+			else
+				cable_idx = SM5504_CABLE_USB;
+		}
+		else if (devt1 & SM5504_REG_DEV_TYPE1_UART_MASK) {
+			if (!(info->intr2 & INT2_UVLO))
+				cable_idx = SM5504_CABLE_UNKNOWN_VB;
+			else
+				cable_idx = SM5504_CABLE_UART;
+		}
+		else if (adc == SM5504_219K_ADC) {
+			/* LG 219K cable */
+			dev_info(info->dev, "[MUIC] 219K USB Cable/Charger Connected\n");
+			read_reg(info, SM5504_REG_CONTROL, &regctrl1);
+
+			regctrl1 &= (~SM5504_REG_CONTROL_USBCHDEN_MASK);
+			write_reg(info, SM5504_REG_CONTROL, regctrl1);
+
+			msleep(1);
+
+			regctrl1 |= (SM5504_REG_CONTROL_USBCHDEN_MASK);
+			write_reg(info, SM5504_REG_CONTROL, regctrl1);
+
+			bcd_scan = 1;
+			dev_info(info->dev, "[MUIC] BCD Scan start \n");
+
+			return SM5504_CABLE_NONE;
+		}
+		else if (devt1 & SM5504_REG_DEV_TYPE1_CAR_KIT_CHARGER_MASK)
+			cable_idx = SM5504_CABLE_CARKIT_T1;
+		else if (devt1 & SM5504_REG_DEV_TYPE1_USB_CDP_MASK)
+			cable_idx = SM5504_CABLE_CDP;
+		else if (devt1 & SM5504_REG_DEV_TYPE1_USB_DCP_MASK)
+			cable_idx = SM5504_CABLE_DCP;
+		else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_USB_ON_MASK)
+			cable_idx = SM5504_CABLE_JIG_USB_ON;
+		else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_USB_OFF_MASK)
+			cable_idx = SM5504_CABLE_JIG_USB_OFF;
+		else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_UART_ON_MASK)
+			cable_idx = SM5504_CABLE_JIG_UART_ON;
+		else if (devt2 & SM5504_REG_DEV_TYPE2_JIG_UART_OFF_MASK)
+			cable_idx = SM5504_CABLE_JIG_UART_OFF;
+		else if (devt2 & SM5504_REG_DEV_TYPE2_UNKNOWN_ACC_MASK) {
+			if (adc == SM5504_365K_ADC)
+				cable_idx = SM5504_CABLE_DESKTOP_DOCK;
+			else if (!(info->intr2 & INT2_UVLO))
+				cable_idx = SM5504_CABLE_UNKNOWN_VB;
+			else
+				cable_idx = SM5504_CABLE_UNKNOWN;
+		}
 	}
 
+	dev_info(info->dev, "[muic]%s cable : %s\n", __func__,
+						sm5504_extcon_cable[cable_idx]);
 	return cable_idx;
 }
 
@@ -464,10 +496,12 @@ static void sm5504_muic_irq_work(struct work_struct *work)
 	info->intr2 = intr2;
 
 	/* Detect attached or detached cables */
-	if (intr1 & INT1_DETACH)
+	if (intr1 & INT1_DETACH) {
 		ret = sm5504_muic_cable_handler(info, false);
-	else if (intr1 & (INT1_ATTACH | INT1_CONNECT))
+		bcd_scan = 0;
+	} else if ((intr1 & (INT1_ATTACH | INT1_CONNECT)) || (intr2 & INT2_RID_CHARGER)) {
 		ret = sm5504_muic_cable_handler(info, true);
+	}
 	if (ret < 0)
 		dev_err(info->dev, "failed to handle MUIC interrupt\n");
 

@@ -194,7 +194,7 @@ static ssize_t sec_nfc_read(struct file *file, char __user *buf,
 	memset(info->i2c_info.buf, 0, count);
 	ret = i2c_master_recv(info->i2c_info.i2c_dev, info->i2c_info.buf,
 			count);
-	pr_info("[NFC] %s : recv size : %d\n", __func__, ret);
+	dev_dbg(info->dev, "[NFC] %s : recv size : %d\n", __func__, ret);
 
 	if (ret == -EREMOTEIO) {
 		ret = -ERESTART;
@@ -696,7 +696,6 @@ static int sec_nfc_set_pinctrl(struct sec_nfc_info *info, int on)
 		pr_err("%s:can't set pinctrl %s state\n", __func__,
 			on ? "active" : "suspend");
 	}
-	pr_info("sangam dbg : selected state\n");
 	return ret;
 }
 
@@ -706,6 +705,7 @@ static int sec_nfc_suspend(struct device *dev)
 	struct sec_nfc_info *info = SEC_NFC_GET_INFO(dev);
 	int ret = 0;
 
+	pr_info("%s.. \n", __func__);
 	mutex_lock(&info->mutex);
 
 	if (info->mode == SEC_NFC_MODE_BOOTLOADER)
@@ -851,7 +851,7 @@ static int sec_nfc_i2c_read(char *buf, int count)
 	mutex_lock(&info->i2c_info.read_mutex);
 	memset(buf, 0, count);
 	ret = i2c_master_recv(info->i2c_info.i2c_dev, buf, (u32)count);
-	pr_info("SEC_NFC: recv size : %d\n", ret);
+	dev_dbg(info->dev, "SEC_NFC: recv size : %d\n", ret);
 
 	if (ret == -EREMOTEIO) {
 		ret = -ERESTART;

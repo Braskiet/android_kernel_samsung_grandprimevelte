@@ -315,7 +315,7 @@ static void __init hwdvc_enable_ap_dvc(void)
 	pmudvc_xp.v = DVC_REG_READ(DVC_AP);
 	pmudvc_xp.b.lpm_avc_en = 1;
 	DVC_REG_WRITE(pmudvc_xp.v, DVC_AP);
-
+#if 0
 	/* enable ap sub idle */
 	pmudvc_apsub.v = DVC_REG_READ(DVC_APSUB);
 	pmudvc_apsub.b.mode0_en = 1;
@@ -328,7 +328,7 @@ static void __init hwdvc_enable_ap_dvc(void)
 	pmudvc_apchip.b.mode1_vl = VL0;
 	pmudvc_apchip.b.mode1_en = 1;
 	DVC_REG_WRITE(pmudvc_apchip.v, DVC_APCHIP);
-
+#endif
 	data.oldlv = data.newlv = VL0;
 	hwdvc_notifier_call_chain(APSUB_SLEEP, &data);
 }

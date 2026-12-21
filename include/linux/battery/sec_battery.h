@@ -32,6 +32,14 @@
 #include <linux/proc_fs.h>
 #include <linux/jiffies.h>
 
+#if defined(CONFIG_CHARGING_VZWCONCEPT)
+#define STORE_MODE_CHARGING_MAX 35
+#define STORE_MODE_CHARGING_MIN 30
+#else
+#define STORE_MODE_CHARGING_MAX 70
+#define STORE_MODE_CHARGING_MIN 60
+#endif
+
 #if defined(CONFIG_EXTCON)
 #include <linux/extcon/extcon-sec.h>
 #define EXTCON_DEV_NAME		EXTCON_SEC_NAME

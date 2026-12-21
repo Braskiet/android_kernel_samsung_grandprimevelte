@@ -1056,7 +1056,7 @@ static int pxav3_bitmap_scan(unsigned long *bitmap,
 		p = next_zero_bit;
 	}
 
-	pr_info(">>>> bitmap max_window start = %d, size = %d\n",
+	pr_debug(">>>> bitmap max_window start = %d, size = %d\n",
 		max_window_start,
 		max_window_len);
 
@@ -1077,16 +1077,16 @@ static void pxav3_print_bitmap(unsigned long *bitmap, int length)
 	 */
 	int p = 0, next_zero_bit;
 
-	pr_info("==== dump bitmap of length %d ====\n", length);
+	pr_debug("==== dump bitmap of length %d ====\n", length);
 	while (p < length) {
 		p = find_next_bit(bitmap, length, p);
 		next_zero_bit = find_next_zero_bit(bitmap, length, p);
 		if (p < length)
-			pr_info("[%d, %d]\n",
+			pr_debug("[%d, %d]\n",
 				p, next_zero_bit - 1);
 		p = next_zero_bit;
 	}
-	pr_info("==== dump bitmap end ====\n");
+	pr_debug("==== dump bitmap end ====\n");
 
 }
 
@@ -1109,7 +1109,7 @@ static int hwdvc_stat_notifier_handler(struct notifier_block *nb,
 	else
 		is_dvfs_request_ok = 1;
 
-	pr_info("~~~~~~~now dvfs level is %d\n", atomic_read(&cur_dvfs_level));
+	pr_debug("~~~~~~~now dvfs level is %d\n", atomic_read(&cur_dvfs_level));
 	return NOTIFY_OK;
 }
 

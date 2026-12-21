@@ -758,7 +758,7 @@ static irqreturn_t pm88x_chg_fail_handler(int irq, void *data)
 
 static void pm88x_vbus_det_irq_thread(struct work_struct *work)
 {
-	union power_supply_propval val, value, bat_health;
+	union power_supply_propval val, value, bat_health, present;
 	struct pm88x_charger_info *info =
 		container_of(work, struct pm88x_charger_info, isr_work.work);
 	static int cfg1, stat2, stat3;
@@ -803,9 +803,17 @@ static void pm88x_vbus_det_irq_thread(struct work_struct *work)
 		break;
 
 	case POWER_SUPPLY_HEALTH_GOOD:
-		pr_err("%s: Interrupted but Good\n", __func__);
-		psy_do_property("battery", set,
-			POWER_SUPPLY_PROP_HEALTH, val);
+		/* Need to check for battery presence
+		 * in case timing issue causes ISR to force set device's health to good */
+		psy_do_property("sec-fuelgauge", get,
+			POWER_SUPPLY_PROP_PRESENT, present);
+		if (present.intval) {
+			pr_err("%s: Interrupted but Good\n", __func__);
+			psy_do_property("battery", set,
+				POWER_SUPPLY_PROP_HEALTH, val);
+		} else {
+			pr_err("%s: Battery missing, maintain UnspecFail status\n", __func__);
+		}
 		break;
 
 	case POWER_SUPPLY_HEALTH_UNKNOWN:
@@ -913,6 +921,7 @@ int sec_chg_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 	case POWER_SUPPLY_PROP_CHARGE_OTG_CONTROL:
+		return -ENODATA;
 		break;
 #if defined(CONFIG_BATTERY_SWELLING)
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:

@@ -55,6 +55,7 @@ struct gen_panel_backlight_info {
 	struct mutex ops_lock;
 	const struct gen_panel_backlight_ops *ops;
 	struct brt_value range[MAX_BRT_VALUE_IDX];
+	struct brt_value outdoor_value;
 	unsigned int auto_brightness;
 	int current_brightness;
 	int prev_tune_level;

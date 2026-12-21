@@ -111,39 +111,39 @@ int mmp_panel_parse_dt(const struct device_node *np)
 	int ret = 0;
 #endif
 
-	pr_info("%s enter\n", __func__);
+	pr_debug("%s enter\n", __func__);
 	if (!np) {
-		pr_info("%s, device_node is null\n", __func__);
+		pr_err("%s, device_node is null\n", __func__);
 		return -EINVAL;
 	}
 
 	if (!dsi) {
-		pr_info("%s, dsi is null\n", __func__);
+		pr_err("%s, dsi is null\n", __func__);
 		return -EINVAL;
 	}
 
 	if (of_property_read_bool(np, "gen-panel-master-mode")) {
-		pr_info("%s, master mode\n", __func__);
+		pr_debug("%s, master mode\n", __func__);
 		dsi->setting.master_mode = 1;
 	} else {
-		pr_info("%s, slave mode\n", __func__);
+		pr_debug("%s, slave mode\n", __func__);
 		dsi->setting.master_mode = 0;
 	}
 	if (of_property_read_bool(np, "gen-panel-hfp-en")) {
-		pr_info("%s, hfp_en\n", __func__);
+		pr_debug("%s, hfp_en\n", __func__);
 		dsi->setting.hfp_en = 1;
 	}
 	if (of_property_read_bool(np, "gen-panel-hbp-en")) {
-		pr_info("%s, hbp_en\n", __func__);
+		pr_debug("%s, hbp_en\n", __func__);
 		dsi->setting.hbp_en = 1;
 	}
 	if (of_property_read_bool(np, "gen-panel-non-continous-clk")) {
-		pr_info("%s, non-continuous clock enable\n", __func__);
+		pr_debug("%s, non-continuous clock enable\n", __func__);
 		dsi->setting.non_continuous_clk = 1;
 	}
 #ifdef CONFIG_MMP_ADAPTIVE_FPS
 	if (of_property_read_bool(np, "gen-panel-adaptive-fps-en")) {
-		pr_info("%s, adaptive_fps enable\n", __func__);
+		pr_debug("%s, adaptive_fps enable\n", __func__);
 		dsi->framecnt->adaptive_fps_en = 1;
 	}
 	ret = of_property_read_u32(np, "gen-panel-switch-fps",

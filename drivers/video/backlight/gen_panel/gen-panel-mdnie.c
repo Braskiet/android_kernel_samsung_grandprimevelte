@@ -215,9 +215,6 @@ int gen_panel_attach_mdnie(struct mdnie_lite *mdnie,
 	device_create_file(mdnie->dev, &dev_attr_negative);
 	device_create_file(mdnie->dev, &dev_attr_cabc);
 	device_create_file(mdnie->dev, &dev_attr_auto_brightness);
-	pr_info("%s: tuning command reg(%Xh) len(%d)\n", __func__,
-			mdnie->cmd_reg,
-			mdnie->cmd_len);
 
 	mutex_init(&mdnie->ops_lock);
 	mdnie->ops = ops;

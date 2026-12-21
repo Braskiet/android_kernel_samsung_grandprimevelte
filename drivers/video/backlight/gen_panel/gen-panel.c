@@ -1045,7 +1045,7 @@ static void gen_panel_set_power(struct lcd *lcd, int on)
 							__func__, remain_msec);
 					remain_msec = 1000;
 				}
-				pr_info("%s, wait %d msec\n",
+				pr_debug("%s, wait %d msec\n",
 						__func__, remain_msec);
 				panel_usleep(remain_msec * 1000);
 			}
@@ -1062,14 +1062,14 @@ static void gen_panel_set_power(struct lcd *lcd, int on)
 				pr_err("%s, get extpin state failed (%d)\n",
 						__func__, state);
 			else
-				pr_info("%s keep %s for %d usec\n", pin->name,
+				pr_debug("%s keep %s for %d usec\n", pin->name,
 						state ? "on" : "off",
 						pin_ctrl[i].usec);
 		} else {
 			gen_panel_set_extpin(lcd, pin_ctrl[i].pin,
 					pin_ctrl[i].on);
 			panel_usleep(pin_ctrl[i].usec);
-			pr_info("%s %s %d usec\n", pin->name,
+			pr_debug("%s %s %d usec\n", pin->name,
 					pin_ctrl[i].on ? "on" : "off",
 					pin_ctrl[i].usec);
 		}
@@ -1245,10 +1245,8 @@ void gen_panel_start(struct lcd *lcd, int status)
 	}
 
 	if (status) {
-		if (!skip_on) {
-			pr_info("tx post enable cmd after video on\n");
+		if (!skip_on)
 			gen_panel_write_op_cmds(lcd, PANEL_POST_ENABLE_CMD);
-		}
 
 		/* after video on, delay for stabilization */
 		panel_usleep(10000);
@@ -1526,8 +1524,8 @@ static int gen_panel_parse_dt_dcs_cmds(struct device_node *np,
 		gchdr->dlen = ntohs(gchdr->dlen);
 		gchdr->wait = ntohs(gchdr->wait);
 		if (i + gchdr->dlen > sz) {
-			pr_err("%s: parse error dtsi type:0x%02x, txmode:0x%02x, len:0x%02x, nr_desc:%d\n",
-				__func__, gchdr->dtype, gchdr->txmode,
+			pr_err("fail to parse %s type:0x%02x, txmode:0x%02x, len:0x%02x, nr_desc:%d\n",
+				propname, gchdr->dtype, gchdr->txmode,
 				gchdr->dlen, nr_desc);
 			gchdr = NULL;
 			kfree(data);
@@ -1571,14 +1569,14 @@ static int gen_panel_parse_dt_dcs_cmds(struct device_node *np,
 		memcpy(desc[nr].data, &data[i + sizeof(*gchdr)],
 				gchdr->dlen * sizeof(unsigned char));
 		i += sizeof(*gchdr) + gchdr->dlen;
-		pr_info("type:%x, %s, %d ms, %d bytes, %02Xh\n",
+		pr_debug("type:%x, %s, %d ms, %d bytes, %02Xh\n",
 				desc[nr].data_type,
 				tx_modes[desc[nr].lp],
 				desc[nr].delay, desc[nr].length,
 				(desc[nr].data)[0]);
 	}
 	kfree(data);
-	pr_info("parse %s done!\n", propname);
+	pr_debug("parse %s done!\n", propname);
 	return 0;
 err_alloc_data:
 	for (nr = 0; nr < nr_desc; nr++) {
@@ -1591,6 +1589,7 @@ err_alloc_cmds:
 	kfree(cmd->desc);
 	cmd->desc = NULL;
 	kfree(data);
+	pr_err("failed to parse %s\n", propname);
 
 	return -ENOMEM;
 }
@@ -1611,13 +1610,13 @@ static int gen_panel_parse_dt_pinctrl(
 	lcd->pinctrl = pinctrl;
 	pinctrl_state = pinctrl_lookup_state(lcd->pinctrl, "enable");
 	if (!IS_ERR(pinctrl_state)) {
-		dev_info(&pdev->dev, "%s: found pinctrl enable\n", __func__);
+		dev_dbg(&pdev->dev, "%s: found pinctrl enable\n", __func__);
 		lcd->pin_enable = pinctrl_state;
 	}
 
 	pinctrl_state = pinctrl_lookup_state(lcd->pinctrl, "disable");
 	if (!IS_ERR(pinctrl_state)) {
-		dev_info(&pdev->dev, "%s: found pinctrl disable\n", __func__);
+		dev_dbg(&pdev->dev, "%s: found pinctrl disable\n", __func__);
 		lcd->pin_disable = pinctrl_state;
 	}
 
@@ -1837,7 +1836,7 @@ static int gen_panel_parse_dt_panel(
 			&data_offset);
 	ret = of_property_read_u32(np, "gen-panel-pkt-dinfo-data-length",
 			&data_type);
-	pr_info("%s, addr[offset:%d, len:%d], data[offset:%d, len:%d]\n",
+	pr_debug("%s, addr[offset:%d, len:%d], data[offset:%d, len:%d]\n",
 			__func__, addr_offset, addr_type,
 			data_offset, data_type);
 	if (!addr_type || !data_type) {
@@ -1926,7 +1925,7 @@ static int gen_panel_parse_dt_extpin(struct device_node *np,
 					pin->name);
 			}
 		}
-		pr_info("%s, get regulator\n", pin->name);
+		pr_debug("%s, get regulator\n", pin->name);
 	} else {
 		int gpio;
 		char prop_name[32]; /* 32 is max size of property name */
@@ -1946,7 +1945,7 @@ static int gen_panel_parse_dt_extpin(struct device_node *np,
 			return -EINVAL;
 		}
 		pin->gpio = gpio;
-		pr_info("%s, get gpio(%d)\n", pin->name, pin->gpio);
+		pr_debug("%s, get gpio(%d)\n", pin->name, pin->gpio);
 	}
 	mutex_init(&pin->expires_lock);
 
@@ -2084,6 +2083,59 @@ static int gen_panel_panic_handler(struct notifier_block *self,
 	return NOTIFY_DONE;
 }
 
+static int gen_panel_parse_dt_backlight(struct device_node *backlight_node, struct lcd *lcd)
+{
+	struct gen_panel_backlight_info *ginfo;
+	struct device_node *np;
+	int arr[MAX_BRT_VALUE_IDX * 2];
+	bool outdoor_mode_en;
+	u32 panel_id;
+	int i;
+
+	lcd->bd = of_find_backlight_by_node(backlight_node);
+	ginfo = (struct gen_panel_backlight_info *)bl_get_data(lcd->bd);
+
+	/* With one board, different brightness tables are required
+	   for each panels.
+	   1. get the panel ID from each brightness table child node.
+	   2. if it matches with current panel ID, updates brightness table.
+	 */
+	for_each_child_of_node(backlight_node, np) {
+		of_property_read_u32(np, "brt-panel-id", &panel_id);
+		if (panel_id == lcd->id) {
+			pr_debug("%s: found: panel_id=0x%x, update brt table\n",
+					__func__, panel_id);
+			/* outdoor brightness table */
+			outdoor_mode_en = of_property_read_bool(np,
+					"gen-panel-outdoor-mode-en");
+			if (outdoor_mode_en) {
+				of_property_read_u32_array(np,
+						"backlight-brt-outdoor",
+						arr, 2);
+				ginfo->outdoor_value.brightness = arr[0];
+				ginfo->outdoor_value.tune_level = arr[1];
+				pr_debug("%s: outdoor brt[%d]={%d, %d}\n",
+						arr[0], arr[1]);
+			}
+
+			/* brightness table */
+			of_property_read_u32_array(np,
+					"backlight-brt-range",
+					arr, MAX_BRT_VALUE_IDX * 2);
+			for (i = 0; i < MAX_BRT_VALUE_IDX; i++) {
+				ginfo->range[i].brightness = arr[i * 2];
+				ginfo->range[i].tune_level = arr[i * 2 + 1];
+				pr_debug("%s: brt[%d]={%d, %d}\n",
+						arr[i * 2], arr[i * 2 + 1]);
+			}
+
+			break;
+		}
+	}
+
+	return 0;
+}
+
 int gen_panel_probe(struct device_node *node, struct lcd *lcd)
 {
 	struct device_node *panel_node, *pin_node, *backlight_node;
@@ -2119,15 +2171,7 @@ int gen_panel_probe(struct device_node *node, struct lcd *lcd)
 		}
 		of_node_put(pin_node);
 
-		/* 4. Find dt of backlight */
-		backlight_node = gen_panel_find_dt_backlight(node,
-				"gen-panel-backlight");
-		if (backlight_node) {
-			lcd->bd = of_find_backlight_by_node(backlight_node);
-			of_node_put(backlight_node);
-		}
-
-		/* 5. Find & Parse dt of panel node */
+		/* 4. Find & Parse dt of panel node */
 		panel_node = gen_panel_find_dt_panel(node, NULL);
 		if (unlikely(!panel_node)) {
 			dev_err(&pdev->dev, "not found panel_node!\n");
@@ -2138,6 +2182,14 @@ int gen_panel_probe(struct device_node *node, struct lcd *lcd)
 			dev_err(&pdev->dev, "failed to parse panel_node\n");
 			of_node_put(panel_node);
 			goto err_no_platform_data;
+		}
+
+		/* 5. Find dt of backlight */
+		backlight_node = gen_panel_find_dt_backlight(node,
+				"gen-panel-backlight");
+		if (backlight_node) {
+			gen_panel_parse_dt_backlight(backlight_node, lcd);
+			of_node_put(backlight_node);
 		}
 
 		/* 6. Parse platform dependent properties */

@@ -23,43 +23,15 @@
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
+#include <linux/platform_data/gen-panel-bl.h>
 
 #define KTD3102_BL_NAME		("kinetic,backlight-ktd3102")
 #define IS_HBM(level)	(level >= 6)
 
 static DEFINE_SPINLOCK(bl_ctrl_lock);
 
-enum {
-	BRT_VALUE_OFF = 0,
-	BRT_VALUE_MIN,
-	BRT_VALUE_DIM,
-	BRT_VALUE_DEF,
-	BRT_VALUE_MAX,
-	MAX_BRT_VALUE_IDX,
-};
-
-struct brt_value {
-	int brightness;	/* brightness level from user */
-	int tune_level;	/* tuning value be sent */
-};
-
-struct brt_range {
-	struct brt_value off;
-	struct brt_value dim;
-	struct brt_value min;
-	struct brt_value def;
-	struct brt_value max;
-};
-
 struct ktd3102_backlight_info {
-	const char *name;
-	bool enable;
-	struct mutex ops_lock;
-	struct brt_value range[MAX_BRT_VALUE_IDX];
-	struct brt_value outdoor_value;
-	unsigned int auto_brightness;
-	int current_brightness;
-	int prev_tune_level;
+	struct gen_panel_backlight_info ginfo;
 	int pin_ctrl;
 	int pin_pwm;
 };
@@ -67,8 +39,9 @@ struct ktd3102_backlight_info {
 int ktd3102_get_tune_level(struct ktd3102_backlight_info *bl_info,
 		int brightness)
 {
+	struct gen_panel_backlight_info *ginfo = &bl_info->ginfo;
+	struct brt_value *range = ginfo->range;
 	int tune_level = 0, idx;
-	struct brt_value *range = bl_info->range;
 
 	if (unlikely(!range)) {
 		pr_err("%s: brightness range not exist!\n", __func__);
@@ -81,9 +54,9 @@ int ktd3102_get_tune_level(struct ktd3102_backlight_info *bl_info,
 		return -EINVAL;
 	}
 
-	if (IS_HBM(bl_info->auto_brightness) &&
+	if (IS_HBM(ginfo->auto_brightness) &&
 			brightness == range[BRT_VALUE_MAX].brightness)
-		return bl_info->outdoor_value.tune_level;
+		return ginfo->outdoor_value.tune_level;
 
 	for (idx = 0; idx < MAX_BRT_VALUE_IDX; idx++)
 		if (brightness <= range[idx].brightness)
@@ -108,6 +81,7 @@ int ktd3102_get_tune_level(struct ktd3102_backlight_info *bl_info,
 
 void ktd3102_set_bl_level(struct ktd3102_backlight_info *bl_info, int level)
 {
+	struct gen_panel_backlight_info *ginfo = &bl_info->ginfo;
 	unsigned long flags;
 	int i, bl_ctrl = bl_info->pin_ctrl;
 	int bl_pwm = bl_info->pin_pwm;
@@ -123,18 +97,18 @@ void ktd3102_set_bl_level(struct ktd3102_backlight_info *bl_info, int level)
 		return;
 	}
 
-	if (bl_info->prev_tune_level == 0) {
+	if (ginfo->prev_tune_level == 0) {
 		/* power on */
 		gpio_set_value(bl_pwm, 1);
 		gpio_set_value(bl_ctrl, 1);
 		udelay(100);
 	}
 
-	pulse = bl_info->prev_tune_level - level;
+	pulse = ginfo->prev_tune_level - level;
 	if (pulse < 0)
 		pulse += 32;
 	pr_info("%s: pre lev=%d, cur lev=%d, pulse=%d\n",
-			__func__, bl_info->prev_tune_level, level, pulse);
+			__func__, ginfo->prev_tune_level, level, pulse);
 
 	spin_lock_irqsave(&bl_ctrl_lock, flags);
 	for(i = 0; i < pulse; i++) {
@@ -151,6 +125,7 @@ void ktd3102_set_bl_level(struct ktd3102_backlight_info *bl_info, int level)
 static int ktd3102_backlight_set_brightness(
 		struct ktd3102_backlight_info *bl_info, int brightness)
 {
+	struct gen_panel_backlight_info *ginfo = &bl_info->ginfo;
 	int tune_level;
 
 	tune_level = ktd3102_get_tune_level(bl_info, brightness);
@@ -161,12 +136,12 @@ static int ktd3102_backlight_set_brightness(
 	}
 	pr_info("%s: brightness(%d), tune_level(%d)\n",
 			__func__, brightness, tune_level);
-	mutex_lock(&bl_info->ops_lock);
-	if (bl_info->prev_tune_level != tune_level) {
+	mutex_lock(&ginfo->ops_lock);
+	if (ginfo->prev_tune_level != tune_level) {
 		ktd3102_set_bl_level(bl_info, tune_level);
-		bl_info->prev_tune_level = tune_level;
+		ginfo->prev_tune_level = tune_level;
 	}
-	mutex_unlock(&bl_info->ops_lock);
+	mutex_unlock(&ginfo->ops_lock);
 
 	return tune_level;
 }
@@ -184,7 +159,7 @@ static int ktd3102_backlight_update_status(struct backlight_device *bd)
 
 	if (bd->props.power != FB_BLANK_UNBLANK ||
 			bd->props.fb_blank != FB_BLANK_UNBLANK ||
-			!bl_info->enable)
+			!bl_info->ginfo.enable)
 		brightness = 0;
 
 	ktd3102_backlight_set_brightness(bl_info, brightness);
@@ -210,7 +185,7 @@ static ssize_t auto_brightness_show(struct device *dev,
 	struct ktd3102_backlight_info *bl_info =
 		(struct ktd3102_backlight_info *)bl_get_data(bd);
 
-	return sprintf(buf, "auto_brightness : %d\n", bl_info->auto_brightness);
+	return sprintf(buf, "auto_brightness : %d\n", bl_info->ginfo.auto_brightness);
 }
 
 static ssize_t auto_brightness_store(struct device *dev,
@@ -220,19 +195,20 @@ static ssize_t auto_brightness_store(struct device *dev,
 	struct backlight_device *bd = to_backlight_device(dev);
 	struct ktd3102_backlight_info *bl_info =
 		(struct ktd3102_backlight_info *)bl_get_data(bd);
+	struct gen_panel_backlight_info *ginfo = &bl_info->ginfo;
 	unsigned long value;
 
 	rc = kstrtoul(buf, 0, &value);
 	if (rc)
 		return rc;
 
-	mutex_lock(&bl_info->ops_lock);
-	if (bl_info->auto_brightness != (unsigned int)value) {
+	mutex_lock(&ginfo->ops_lock);
+	if (ginfo->auto_brightness != (unsigned int)value) {
 		pr_info("%s, auto_brightness : %u\n",
 				__func__, (unsigned int)value);
-		bl_info->auto_brightness = (unsigned int)value;
+		ginfo->auto_brightness = (unsigned int)value;
 	}
-	mutex_unlock(&bl_info->ops_lock);
+	mutex_unlock(&ginfo->ops_lock);
 	backlight_update_status(bd);
 
 	return count;
@@ -258,23 +234,25 @@ static int ktd3102_parse_dt_gpio(struct device_node *np, const char *prop)
 
 static void ktd3102_backlight_dump(struct ktd3102_backlight_info *info)
 {
-	pr_info("KTD3102 backlight device : %s\n", info->name);
-	pr_info("pin num: ctrl=%d, pwm=%d\n", info->pin_ctrl, info->pin_pwm);
-	pr_info("[BRT_VALUE_OFF] brightness(%d), tune_level(%d)\n",
-			info->range[BRT_VALUE_OFF].brightness,
-			info->range[BRT_VALUE_OFF].tune_level);
-	pr_info("[BRT_VALUE_MIN] brightness(%d), tune_level(%d)\n",
-			info->range[BRT_VALUE_MIN].brightness,
-			info->range[BRT_VALUE_MIN].tune_level);
-	pr_info("[BRT_VALUE_DIM] brightness(%d), tune_level(%d)\n",
-			info->range[BRT_VALUE_DIM].brightness,
-			info->range[BRT_VALUE_DIM].tune_level);
-	pr_info("[BRT_VALUE_DEF] brightness(%d), tune_level(%d)\n",
-			info->range[BRT_VALUE_DEF].brightness,
-			info->range[BRT_VALUE_DEF].tune_level);
-	pr_info("[BRT_VALUE_MAX] brightness(%d), tune_level(%d)\n",
-			info->range[BRT_VALUE_MAX].brightness,
-			info->range[BRT_VALUE_MAX].tune_level);
+	struct gen_panel_backlight_info *ginfo = &info->ginfo;
+
+	pr_debug("KTD3102 backlight device : %s\n", ginfo->name);
+	pr_debug("pin num: ctrl=%d, pwm=%d\n", info->pin_ctrl, info->pin_pwm);
+	pr_debug("[BRT_VALUE_OFF] brightness(%d), tune_level(%d)\n",
+			ginfo->range[BRT_VALUE_OFF].brightness,
+			ginfo->range[BRT_VALUE_OFF].tune_level);
+	pr_debug("[BRT_VALUE_MIN] brightness(%d), tune_level(%d)\n",
+			ginfo->range[BRT_VALUE_MIN].brightness,
+			ginfo->range[BRT_VALUE_MIN].tune_level);
+	pr_debug("[BRT_VALUE_DIM] brightness(%d), tune_level(%d)\n",
+			ginfo->range[BRT_VALUE_DIM].brightness,
+			ginfo->range[BRT_VALUE_DIM].tune_level);
+	pr_debug("[BRT_VALUE_DEF] brightness(%d), tune_level(%d)\n",
+			ginfo->range[BRT_VALUE_DEF].brightness,
+			ginfo->range[BRT_VALUE_DEF].tune_level);
+	pr_debug("[BRT_VALUE_MAX] brightness(%d), tune_level(%d)\n",
+			ginfo->range[BRT_VALUE_MAX].brightness,
+			ginfo->range[BRT_VALUE_MAX].tune_level);
 }
 
 static int ktd3102_backlight_probe(struct platform_device *pdev)
@@ -282,19 +260,22 @@ static int ktd3102_backlight_probe(struct platform_device *pdev)
 	struct backlight_device *bd;
 	struct backlight_properties props;
 	struct ktd3102_backlight_info *bl_info;
+	struct gen_panel_backlight_info *ginfo;
 	int ret;
 	bool outdoor_mode_en;
 
 	bl_info = devm_kzalloc(&pdev->dev, sizeof(*bl_info), GFP_KERNEL);
 	if (unlikely(!bl_info))
 		return -ENOMEM;
+	ginfo = &bl_info->ginfo;
 
 	if (IS_ENABLED(CONFIG_OF)) {
 		struct device_node *np = pdev->dev.of_node;
+		struct device_node *brt_node;
 		int arr[MAX_BRT_VALUE_IDX * 2], i;
 
 		ret = of_property_read_string(np, "backlight-name",
-				&bl_info->name);
+				&ginfo->name);
 
 		bl_info->pin_ctrl = ktd3102_parse_dt_gpio(np, "bl-ctrl");
 		if (bl_info->pin_ctrl < 0) {
@@ -306,22 +287,23 @@ static int ktd3102_backlight_probe(struct platform_device *pdev)
 		pr_info("%s: ctrl=%d, pwm=%d\n",
 				__func__, bl_info->pin_ctrl, bl_info->pin_pwm);
 
-		outdoor_mode_en = of_property_read_bool(np,
+		/* get default brightness table */
+		brt_node = of_get_next_child(np, NULL);
+		outdoor_mode_en = of_property_read_bool(brt_node,
 				"gen-panel-outdoor-mode-en");
 		if (outdoor_mode_en) {
-			ret = of_property_read_u32_array(np,
+			ret = of_property_read_u32_array(brt_node,
 					"backlight-brt-outdoor", arr, 2);
-			bl_info->outdoor_value.brightness = arr[0];
-			bl_info->outdoor_value.tune_level = arr[1];
+			ginfo->outdoor_value.brightness = arr[0];
+			ginfo->outdoor_value.tune_level = arr[1];
 		}
 
-
-		ret = of_property_read_u32_array(np,
+		ret = of_property_read_u32_array(brt_node,
 				"backlight-brt-range",
 				arr, MAX_BRT_VALUE_IDX * 2);
 		for (i = 0; i < MAX_BRT_VALUE_IDX; i++) {
-			bl_info->range[i].brightness = arr[i * 2];
-			bl_info->range[i].tune_level = arr[i * 2 + 1];
+			ginfo->range[i].brightness = arr[i * 2];
+			ginfo->range[i].tune_level = arr[i * 2 + 1];
 		}
 	} else {
 		if (unlikely(pdev->dev.platform_data == NULL)) {
@@ -344,19 +326,19 @@ static int ktd3102_backlight_probe(struct platform_device *pdev)
 		goto err_bl_gpio_request;
 	}
 
-	mutex_init(&bl_info->ops_lock);
+	mutex_init(&ginfo->ops_lock);
 
 	/* register backlight device */
 	memset(&props, 0, sizeof(struct backlight_properties));
 	props.type = BACKLIGHT_PLATFORM;
-	props.max_brightness = bl_info->range[BRT_VALUE_MAX].brightness;
-	props.brightness = bl_info->range[BRT_VALUE_DEF].brightness;
-	bl_info->current_brightness = bl_info->range[BRT_VALUE_DEF].brightness;
-	bl_info->prev_tune_level = bl_info->range[BRT_VALUE_DEF].tune_level;
+	props.max_brightness = ginfo->range[BRT_VALUE_MAX].brightness;
+	props.brightness = ginfo->range[BRT_VALUE_DEF].brightness;
+	ginfo->current_brightness = ginfo->range[BRT_VALUE_DEF].brightness;
+	ginfo->prev_tune_level = ginfo->range[BRT_VALUE_DEF].tune_level;
 	pr_info("%s: cur brt=%d, prev tune lev=%d\n", __func__,
-			bl_info->current_brightness, bl_info->prev_tune_level);
+			ginfo->current_brightness, ginfo->prev_tune_level);
 
-	bd = backlight_device_register(bl_info->name, &pdev->dev, bl_info,
+	bd = backlight_device_register(ginfo->name, &pdev->dev, bl_info,
 			&ktd3102_backlight_ops, &props);
 	if (IS_ERR(bd)) {
 		dev_err(&pdev->dev, "failed to register backlight\n");
@@ -370,7 +352,7 @@ static int ktd3102_backlight_probe(struct platform_device *pdev)
 					dev_attr_auto_brightness.attr.name);
 		}
 	}
-	bl_info->enable = true;
+	ginfo->enable = true;
 
 	pm_runtime_enable(&pdev->dev);
 	platform_set_drvdata(pdev, bd);
@@ -433,7 +415,7 @@ static int ktd3102_backlight_runtime_suspend(struct device *dev)
 		return -EINVAL;
 	}
 
-	bl_info->enable = false;
+	bl_info->ginfo.enable = false;
 	backlight_update_status(bd);
 
 	dev_info(dev, "ktd3102_backlight suspended\n");
@@ -451,7 +433,7 @@ static int ktd3102_backlight_runtime_resume(struct device *dev)
 		return -EINVAL;
 	}
 
-	bl_info->enable = true;
+	bl_info->ginfo.enable = true;
 	backlight_update_status(bd);
 
 	dev_info(dev, "ktd3102_backlight resumed.\n");

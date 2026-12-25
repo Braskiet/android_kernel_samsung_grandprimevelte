@@ -44,6 +44,11 @@
 #include <linux/string.h>
 #include <linux/list.h>
 #include "multiuser.h"
+#include "../internal.h"	/* vfs_path_lookup() */
+
+#ifndef SDCARDFS_SUPER_MAGIC
+#define SDCARDFS_SUPER_MAGIC	0x5dca2df5
+#endif
 
 /* the file system name */
 #define SDCARDFS_NAME "sdcardfs"

@@ -673,6 +673,27 @@ static int ccic_calc_dphy(struct csi_dphy_desc *desc,
 	return 0;
 }
 
+/* SM-G531F: report the state of the receiver when no frame arrives */
+atomic_t sc2_isp_frames = ATOMIC_INIT(0);
+static struct msc2_ccic_dev *mipi_dev;
+
+void sc2_ccic_dump(void)
+{
+	struct msc2_ccic_dev *dev = mipi_dev;
+	int i;
+
+	if (!dev)
+		return;
+	pr_info("ccic%d: irq raw %08x, csi clk %lu, 4x clk %lu\n", dev->id,
+		ccic_reg_read(dev, REG_IRQSTATRAW),
+		clk_get_rate(dev->ctrl_dev->csi_clk),
+		clk_get_rate(dev->ctrl_dev->clk4x));
+	for (i = 0x100; i <= REG_CSI2_CTRL3; i += 16)
+		pr_info("ccic%d: %03x: %08x %08x %08x %08x\n", dev->id, i,
+			ccic_reg_read(dev, i), ccic_reg_read(dev, i + 4),
+			ccic_reg_read(dev, i + 8), ccic_reg_read(dev, i + 12));
+}
+
 static int ccic_config_mipi(struct msc2_ccic_dev *ccic_dev,
 		struct mipi_csi2 *csi, int enable)
 {
@@ -683,8 +704,10 @@ static int ccic_config_mipi(struct msc2_ccic_dev *ccic_dev,
 	struct csi_dphy_reg dphy_reg;
 	int lanes = csi->dphy_desc.nr_lane;
 
-	if (!enable)
+	if (!enable) {
+		mipi_dev = NULL;
 		goto out;
+	}
 
 	if ((lanes < 1) || (lanes > 4)) {
 		dev_err(ccic_dev->dev, "wrong lanes num %d\n", lanes);
@@ -717,6 +740,8 @@ static int ccic_config_mipi(struct msc2_ccic_dev *ccic_dev,
 	ctrl0_val |= CSI2_C0_ENABLE;
 	ctrl0_val &= ~(CSI2_C0_VLEN_MASK);
 	ctrl0_val |= CSI2_C0_VLEN;
+	atomic_set(&sc2_isp_frames, 0);
+	mipi_dev = ccic_dev;
 
 out:
 	ccic_reg_write(ccic_dev, REG_CSI2_DPHY3, dphy3_val);

@@ -598,8 +598,8 @@ int b52isp_idi_change_clock(struct isp_block *block,
 	clk_set_rate(pipe_clk, rate);
 	b52_set_sccb_clock_rate(clk_get_rate(pipe_clk), 400000);
 
-	d_inf(3, "isp axi clk %lu", clk_get_rate(axi_clk));
-	d_inf(3, "isp pipe clk %lu", clk_get_rate(pipe_clk));
+	d_inf(2, "isp axi clk %lu", clk_get_rate(axi_clk));
+	d_inf(2, "isp pipe clk %lu", clk_get_rate(pipe_clk));
 
 	return 0;
 }
@@ -3854,6 +3854,8 @@ static void b52isp_tasklet(unsigned long data)
 }
 
 
+extern atomic_t sc2_isp_frames;
+
 static irqreturn_t b52isp_irq_handler(int irq, void *data)
 {
 	int i;
@@ -3866,6 +3868,7 @@ static irqreturn_t b52isp_irq_handler(int irq, void *data)
 	for (i = 0; i < b52isp->hw_desc->nr_axi; i++) {
 		if (event[i] == 0)
 			continue;
+		atomic_inc(&sc2_isp_frames);
 
 		paxi = container_of(b52isp->blk[B52ISP_BLK_AXI1 + i],
 							struct b52isp_paxi, blk);

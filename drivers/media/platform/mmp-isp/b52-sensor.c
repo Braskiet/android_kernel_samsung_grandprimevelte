@@ -1688,6 +1688,38 @@ isppw_err:
 	return ret;
 }
 
+/* SM-G531F: no frame after the start: does the sensor run at all? */
+extern atomic_t sc2_isp_frames;
+extern void sc2_ccic_dump(void);
+static struct b52_sensor *check_sensor;
+
+static void b52_sensor_check(struct work_struct *work)
+{
+	static const u16 regs[] = {0x0000, 0x0001, 0x0100, 0x0305, 0x0306,
+		0x0307, 0x0340, 0x0341, 0x0202, 0x0203};
+	struct b52_sensor *sensor = check_sensor;
+	u32 v[ARRAY_SIZE(regs)] = {0}, a = 0, b = 0;
+	int i, n = atomic_read(&sc2_isp_frames), r1, r2;
+
+	if (!sensor)
+		return;
+	if (n) {
+		pr_info("%s: %d isp events, frames arrive\n",
+			sensor->drvdata->name, n);
+		return;
+	}
+	r1 = b52_sensor_call(sensor, i2c_read, 0x0005, &a, 1);
+	msleep(110);
+	r2 = b52_sensor_call(sensor, i2c_read, 0x0005, &b, 1);
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		b52_sensor_call(sensor, i2c_read, regs[i], &v[i], 1);
+	pr_info("%s: no isp event; sensor frame counter %u -> %u (%d %d), id %02x%02x stream %02x pll %02x %02x %02x vts %02x%02x expo %02x%02x\n",
+		sensor->drvdata->name, a, b, r1, r2, v[0], v[1], v[2], v[3],
+		v[4], v[5], v[6], v[7], v[8], v[9]);
+	sc2_ccic_dump();
+}
+static DECLARE_DELAYED_WORK(check_work, b52_sensor_check);
+
 static int b52_sensor_s_stream(struct v4l2_subdev *sd, int enable)
 {
 	const struct b52_sensor_regs *regs;
@@ -1706,6 +1738,8 @@ static int b52_sensor_s_stream(struct v4l2_subdev *sd, int enable)
 			return 0;
 
 		regs = &sensor->drvdata->streamoff;
+		cancel_delayed_work_sync(&check_work);
+		check_sensor = NULL;
 	}
 
 	attr = &sensor->drvdata->i2c_attr[sensor->cur_i2c_idx];
@@ -1715,6 +1749,10 @@ static int b52_sensor_s_stream(struct v4l2_subdev *sd, int enable)
 			pr_err("sensor set stream:%d fail\n", enable);
 		else
 			break;
+	}
+	if (enable) {
+		check_sensor = sensor;
+		schedule_delayed_work(&check_work, msecs_to_jiffies(400));
 	}
 	return ret;
 }

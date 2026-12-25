@@ -942,6 +942,10 @@ static int mmpfb_probe(struct platform_device *pdev)
 
 	/* memset the 1st framebuffer, or there may be dirty data in fb */
 	memset(fbi->fb_start, 0, fbi->fb_size / fbi->buffer_num);
+	/* the 2nd one holds the logo of the bootloader, the others are never initialized */
+	if (fbi->buffer_num > 2)
+		memset((char *)fbi->fb_start + 2 * (fbi->fb_size / fbi->buffer_num), 0,
+		       (fbi->buffer_num - 2) * (fbi->fb_size / fbi->buffer_num));
 
 	if (!no_skipped_power_on) {
 		/*

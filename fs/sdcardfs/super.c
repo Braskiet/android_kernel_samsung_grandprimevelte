@@ -95,6 +95,15 @@ static int sdcardfs_remount_fs(struct super_block *sb, int *flags, char *options
 	int err = 0;
 
 	/*
+	 * mask and gid belong to the superblock here. Refuse them on a remount
+	 * instead of ignoring them: sdcard then mounts the file system again.
+	 */
+	if (options && *options) {
+		printk(KERN_ERR "sdcardfs: remount options %s unsupported\n", options);
+		return -EINVAL;
+	}
+
+	/*
 	 * The VFS will take care of "ro" and "rw" flags among others.  We
 	 * can safely accept a few flags (RDONLY, MANDLOCK), and honor
 	 * SILENT, but anything else left over is an error.

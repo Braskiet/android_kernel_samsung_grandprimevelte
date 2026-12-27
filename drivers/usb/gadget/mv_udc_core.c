@@ -266,6 +266,16 @@ static int process_ep_req(struct mv_udc *udc, int index,
 	return 0;
 }
 
+/* the last transfers received on ep1, shown when one gets stuck */
+#define OUT_HISTORY	12
+static struct {
+	unsigned long when;
+	u32 length, actual;
+	int status;
+} out_history[OUT_HISTORY];
+static unsigned int out_count;
+static u64 out_bytes;
+
 /*
  * done() - retire a request; caller blocked irqs
  * @status : request status to be set, only works when
@@ -304,6 +314,17 @@ static int done(struct mv_ep *ep, struct mv_req *req, int status)
 		if (j != req->dtd_count - 1)
 			next_td = curr_td->next_dtd_virt;
 		dma_pool_free(udc->dtd_pool, curr_td, curr_td->td_dma);
+	}
+
+	if (ep->ep_num == 1 && ep_dir(ep) == EP_DIR_OUT) {
+		int h = out_count++ % OUT_HISTORY;
+
+		out_history[h].when = jiffies;
+		out_history[h].length = req->req.length;
+		out_history[h].actual = req->req.actual;
+		out_history[h].status = status;
+		if (!status)
+			out_bytes += req->req.actual;
 	}
 
 	usb_gadget_unmap_request(&udc->gadget, &req->req, ep_dir(ep));
@@ -1136,6 +1157,25 @@ void mv_udc_check_ep(struct usb_ep *_ep, int verbose)
 			 ep->ep.name, what, req->req.length, req->dtd_count, sts, prime, stat, complete,
 			 readl(&udc->op_regs->epctrlx[ep->ep_num]), readl(&udc->op_regs->usbsts),
 			 readl(&udc->op_regs->portsc[0]));
+	if (verbose && ep->ep_num == 1 && ep_dir(ep) == EP_DIR_OUT) {
+		int i;
+
+		/* the queue head has what is left of a transfer the hardware works on */
+		dev_info(&udc->dev->dev,
+			 "%s head: cur %x (dtd %x) next %x left 0x%x buf %x, nak %x, %u transfers %llu bytes\n",
+			 ep->ep.name, dqh->curr_dtd_ptr, (u32)req->head->td_dma, dqh->next_dtd_ptr,
+			 dqh->size_ioc_int_sts, dqh->buff_ptr0,
+			 readl(&udc->op_regs->epnak), out_count, out_bytes);
+		writel(bit_pos, &udc->op_regs->epnak);
+		for (i = 0; i < OUT_HISTORY; i++) {
+			int h = (out_count + i) % OUT_HISTORY;
+
+			dev_info(&udc->dev->dev, "%s %u ms ago: %u of %u, %d\n", ep->ep.name,
+				 jiffies_to_msecs(jiffies - out_history[h].when),
+				 out_history[h].actual, out_history[h].length,
+				 out_history[h].status);
+		}
+	}
 
 	if (what[0] == 'f') {
 		int status = process_ep_req(udc, index, req);

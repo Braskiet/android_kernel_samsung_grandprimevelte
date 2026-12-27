@@ -266,7 +266,7 @@ static int process_ep_req(struct mv_udc *udc, int index,
 	return 0;
 }
 
-/* the last transfers received on ep1, shown when one gets stuck */
+/* the last transfers received, shown when one gets stuck */
 #define OUT_HISTORY	12
 static struct {
 	unsigned long when;
@@ -316,7 +316,7 @@ static int done(struct mv_ep *ep, struct mv_req *req, int status)
 		dma_pool_free(udc->dtd_pool, curr_td, curr_td->td_dma);
 	}
 
-	if (ep->ep_num == 1 && ep_dir(ep) == EP_DIR_OUT) {
+	if (ep->ep_num && ep_dir(ep) == EP_DIR_OUT) {
 		int h = out_count++ % OUT_HISTORY;
 
 		out_history[h].when = jiffies;
@@ -1110,6 +1110,26 @@ static int mv_ep_set_wedge(struct usb_ep *_ep)
 }
 
 /*
+ * The host gives up a transfer after three errors in a row and then stops asking, with the endpoint
+ * still waiting for the rest. When that happens at high speed, connect again at full speed.
+ */
+static void mv_udc_slow_down(struct work_struct *work)
+{
+	struct mv_udc *udc = the_controller;
+
+	if (!udc || !udc->softconnect || !udc->vbus_active)
+		return;
+	dev_warn(&udc->dev->dev, "transfers get lost at high speed, going to full speed\n");
+	udc->force_fs = 1;
+	usb_gadget_disconnect(&udc->gadget);
+	msleep(1000);
+	usb_gadget_connect(&udc->gadget);
+}
+static DECLARE_WORK(slow_down_work, mv_udc_slow_down);
+static struct mv_req *stuck_req;
+static int stuck_checks;
+
+/*
  * Called when a transfer has not finished for a while. An endpoint which waits for the host is primed;
  * one which is not has lost its prime (or its interrupt) and would wait for ever.
  */
@@ -1157,16 +1177,23 @@ void mv_udc_check_ep(struct usb_ep *_ep, int verbose)
 			 ep->ep.name, what, req->req.length, req->dtd_count, sts, prime, stat, complete,
 			 readl(&udc->op_regs->epctrlx[ep->ep_num]), readl(&udc->op_regs->usbsts),
 			 readl(&udc->op_regs->portsc[0]));
-	if (verbose && ep->ep_num == 1 && ep_dir(ep) == EP_DIR_OUT) {
+	if (verbose && ep_dir(ep) == EP_DIR_OUT) {
 		int i;
 
 		/* the queue head has what is left of a transfer the hardware works on */
 		dev_info(&udc->dev->dev,
-			 "%s head: cur %x (dtd %x) next %x left 0x%x buf %x, nak %x, %u transfers %llu bytes\n",
+			 "%s head: cur %x (dtd %x) next %x left 0x%x buf %x, nak %x, errors %u, %u transfers %llu bytes\n",
 			 ep->ep.name, dqh->curr_dtd_ptr, (u32)req->head->td_dma, dqh->next_dtd_ptr,
 			 dqh->size_ioc_int_sts, dqh->buff_ptr0,
-			 readl(&udc->op_regs->epnak), out_count, out_bytes);
+			 readl(&udc->op_regs->epnak), udc->errors, out_count, out_bytes);
+		/* a host which still wants to send is answered with a NAK or fills the buffer */
+		if (req != stuck_req || (readl(&udc->op_regs->epnak) & bit_pos))
+			stuck_checks = 0;
+		stuck_req = req;
 		writel(bit_pos, &udc->op_regs->epnak);
+		if (++stuck_checks == 2 && stat && !udc->force_fs &&
+		    udc->gadget.speed == USB_SPEED_HIGH)
+			schedule_work(&slow_down_work);
 		for (i = 0; i < OUT_HISTORY; i++) {
 			int h = (out_count + i) % OUT_HISTORY;
 

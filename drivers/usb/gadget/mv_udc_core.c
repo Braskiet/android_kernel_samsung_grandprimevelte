@@ -2675,6 +2675,8 @@ static int mv_udc_probe(struct platform_device *pdev)
 	spin_lock_init(&udc->lock);
 
 	udc->dev = pdev;
+	/* Transfers get lost at high speed on this phone; full speed works from the first byte on. */
+	udc->force_fs = 1;
 
 	if (pdata->mode == MV_USB_MODE_OTG) {
 		udc->transceiver = devm_usb_get_phy_dev(&pdev->dev,

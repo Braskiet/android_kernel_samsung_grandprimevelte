@@ -1088,6 +1088,68 @@ static int mv_ep_set_wedge(struct usb_ep *_ep)
 	return mv_ep_set_halt_wedge(_ep, 1, 1);
 }
 
+/*
+ * Called when a transfer has not finished for a while. An endpoint which waits for the host is primed;
+ * one which is not has lost its prime (or its interrupt) and would wait for ever.
+ */
+void mv_udc_check_ep(struct usb_ep *_ep, int verbose)
+{
+	struct mv_ep *ep = container_of(_ep, struct mv_ep, ep);
+	struct mv_udc *udc = ep->udc;
+	struct mv_req *req;
+	struct mv_dqh *dqh;
+	unsigned long flags;
+	u32 bit_pos, prime, stat, complete, sts;
+	int index = ep->ep_num * 2 + ep_dir(ep);
+	const char *what = "waits for the host";
+
+	spin_lock_irqsave(&udc->lock, flags);
+	if (!udc->active || ep->stopped || list_empty(&ep->queue))
+		goto out;
+
+	bit_pos = 1 << ((ep_dir(ep) == EP_DIR_OUT ? 0 : 16) + ep->ep_num);
+	req = list_entry(ep->queue.next, struct mv_req, queue);
+	dqh = &udc->ep_dqh[index];
+	prime = readl(&udc->op_regs->epprime) & bit_pos;
+	stat = readl(&udc->op_regs->epstatus) & bit_pos;
+	udelay(20);
+	complete = readl(&udc->op_regs->epcomplete) & bit_pos;
+	rmb();
+	sts = req->head->size_ioc_sts;
+
+	if (!prime && !stat && !complete) {
+		if (sts & DTD_STATUS_ACTIVE) {
+			what = "lost its prime, again";
+			dqh->next_dtd_ptr = req->head->td_dma
+				& EP_QUEUE_HEAD_NEXT_POINTER_MASK;
+			dqh->size_ioc_int_sts &= ~(DTD_STATUS_ACTIVE | DTD_STATUS_HALTED);
+			wmb();
+			hw_ep_prime(udc, bit_pos);
+		} else {
+			what = "finished without an interrupt";
+		}
+		verbose = 1;
+	}
+	if (verbose)
+		dev_info(&udc->dev->dev,
+			 "%s %s: len %u dtd %d sts 0x%x prime %x stat %x compl %x ctrl %x usbsts %x portsc %x\n",
+			 ep->ep.name, what, req->req.length, req->dtd_count, sts, prime, stat, complete,
+			 readl(&udc->op_regs->epctrlx[ep->ep_num]), readl(&udc->op_regs->usbsts),
+			 readl(&udc->op_regs->portsc[0]));
+
+	if (what[0] == 'f') {
+		int status = process_ep_req(udc, index, req);
+
+		if (status <= 0) {
+			req->req.status = status;
+			done(ep, req, status);
+		}
+	}
+out:
+	spin_unlock_irqrestore(&udc->lock, flags);
+}
+EXPORT_SYMBOL_GPL(mv_udc_check_ep);
+
 static struct usb_ep_ops mv_ep_ops = {
 	.enable		= mv_ep_enable,
 	.disable	= mv_ep_disable,

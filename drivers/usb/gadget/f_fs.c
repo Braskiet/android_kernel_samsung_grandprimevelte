@@ -588,6 +588,8 @@ static void ffs_epfile_io_complete(struct usb_ep *_ep, struct usb_request *req)
 	}
 }
 
+extern void mv_udc_check_ep(struct usb_ep *_ep, int verbose);
+
 static ssize_t ffs_epfile_io(struct file *file,
 			     char __user *buf, size_t len, int read)
 {
@@ -595,7 +597,7 @@ static ssize_t ffs_epfile_io(struct file *file,
 	struct ffs_ep *ep;
 	char *data = NULL;
 	ssize_t ret, data_len = 0;
-	int halt;
+	int halt, stalls = 0;
 
 	/* Are we still active? */
 	if (WARN_ON(epfile->ffs->state != FFS_ACTIVE)) {
@@ -676,16 +678,38 @@ static ssize_t ffs_epfile_io(struct file *file,
 		req->buf      = data;
 		req->length   = data_len;
 
+		ep->status = 0;
 		ret = usb_ep_queue(ep->ep, req, GFP_ATOMIC);
 
 		spin_unlock_irq(&epfile->ffs->eps_lock);
 
 		if (unlikely(ret < 0)) {
-			/* nop */
-		} else if (unlikely(wait_for_completion_interruptible(&done))) {
-			ret = -EINTR;
+			goto out_unlock;
+		}
+
+		do {
+			int left = wait_for_completion_interruptible_timeout(&done, 2 * HZ);
+
+			ret = left < 0 ? -EINTR : left;
+			if (ret)
+				break;
+			/* a long transfer never pauses that long; a header may be waited for */
+			spin_lock_irq(&epfile->ffs->eps_lock);
+			if (epfile->ep == ep)
+				mv_udc_check_ep(ep->ep, len > 512 && stalls++ < 5);
+			spin_unlock_irq(&epfile->ffs->eps_lock);
+		} while (1);
+
+		if (unlikely(ret < 0)) {
+			/*
+			 * The transfer may have finished meanwhile: after the dequeue the
+			 * status tells, and data which has arrived must not be dropped.
+			 */
 			usb_ep_dequeue(ep->ep, req);
-		} else {
+			if (ep->status > 0)
+				ret = 0;
+		}
+		if (ret >= 0) {
 			/*
 			 * XXX We may end up silently droping data here.
 			 * Since data_len (i.e. req->length) may be bigger
@@ -701,6 +725,7 @@ static ssize_t ffs_epfile_io(struct file *file,
 		}
 	}
 
+out_unlock:
 	mutex_unlock(&epfile->mutex);
 error:
 	kfree(data);

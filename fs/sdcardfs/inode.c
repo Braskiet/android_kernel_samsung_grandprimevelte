@@ -454,6 +454,9 @@ static int sdcardfs_rename(struct inode *old_dir, struct dentry *old_dentry,
 	struct dentry *new_parent = NULL;
 	struct path lower_old_path, lower_new_path;
 	const struct cred *saved_cred = NULL;
+	/* since 3.13 the vfs calls ->rename with i_mutex of a source which is
+	 * not a directory already held, taking it again never returns */
+	bool is_dir = S_ISDIR(old_dentry->d_inode->i_mode);
 
 	if(!check_caller_access_to_name(old_dir, old_dentry->d_name.name) ||
 		!check_caller_access_to_name(new_dir, new_dentry->d_name.name)) {
@@ -506,18 +509,23 @@ static int sdcardfs_rename(struct inode *old_dir, struct dentry *old_dentry,
 		new_parent = dget_parent(new_dentry);
 		if(new_parent) {
 			if(old_dentry->d_inode) {
-				update_derived_permission_lock(old_dentry);
+				if (is_dir)
+					update_derived_permission_lock(old_dentry);
+				else
+					update_derived_permission(old_dentry);
 			}
 			dput(new_parent);
 		}
 	}
 	/* At this point, not all dentry information has been moved, so
 	 * we pass along new_dentry for the name.*/
-	mutex_lock(&old_dentry->d_inode->i_mutex);
+	if (is_dir)
+		mutex_lock(&old_dentry->d_inode->i_mutex);
 	get_derived_permission_new(new_dentry->d_parent, old_dentry, new_dentry);
 	fix_derived_permission(old_dentry->d_inode);
 	get_derive_permissions_recursive(old_dentry);
-	mutex_unlock(&old_dentry->d_inode->i_mutex);
+	if (is_dir)
+		mutex_unlock(&old_dentry->d_inode->i_mutex);
 out:
 	unlock_rename(lower_old_dir_dentry, lower_new_dir_dentry);
 	dput(lower_old_dir_dentry);

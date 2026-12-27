@@ -123,7 +123,8 @@ void get_derive_permissions_recursive(struct dentry *parent) {
 }
 
 /* main function for updating derived permission */
-inline void update_derived_permission_lock(struct dentry *dentry)
+/* the caller holds i_mutex of the inode */
+void update_derived_permission(struct dentry *dentry)
 {
 	struct dentry *parent;
 
@@ -135,7 +136,6 @@ inline void update_derived_permission_lock(struct dentry *dentry)
 	 * 1. need to check whether the dentry is updated or not
 	 * 2. remove the root dentry update
 	 */
-	mutex_lock(&dentry->d_inode->i_mutex);
 	if(IS_ROOT(dentry)) {
 		//setup_default_pre_root_state(dentry->d_inode);
 	} else {
@@ -146,6 +146,16 @@ inline void update_derived_permission_lock(struct dentry *dentry)
 		}
 	}
 	fix_derived_permission(dentry->d_inode);
+}
+
+inline void update_derived_permission_lock(struct dentry *dentry)
+{
+	if(!dentry || !dentry->d_inode) {
+		printk(KERN_ERR "sdcardfs: %s: invalid dentry\n", __func__);
+		return;
+	}
+	mutex_lock(&dentry->d_inode->i_mutex);
+	update_derived_permission(dentry);
 	mutex_unlock(&dentry->d_inode->i_mutex);
 }
 

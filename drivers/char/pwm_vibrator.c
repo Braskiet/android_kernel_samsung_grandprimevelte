@@ -207,6 +207,10 @@ static int vibrator_probe(struct platform_device *pdev)
 		if (ret < 0)
 			dev_err(&pdev->dev,
 				"unable to request gpio(%d)\n", ret);
+		/* nothing else makes this an output */
+		ret = gpio_direction_output(info->vib_ldo_en, 0);
+		dev_info(&pdev->dev, "motor supply on gpio %d: %d\n",
+			 info->vib_ldo_en, ret);
 	}
 
 	info->dev = &pdev->dev;

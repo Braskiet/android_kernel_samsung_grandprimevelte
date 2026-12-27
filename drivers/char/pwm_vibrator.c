@@ -10,6 +10,8 @@
 #include <linux/slab.h>
 #include <linux/of_gpio.h>
 #include <linux/wakelock.h>
+#include <linux/delay.h>
+#include <linux/io.h>
 #include "../staging/android/timed_output.h"
 
 static struct wake_lock vib_wake_lock;
@@ -28,6 +30,8 @@ struct pwm_vibrator_info {
 	unsigned int duty_cycle;
 	int vib_ldo_en;
 	int vdd_type;
+	int reports;
+	void __iomem *pad;
 };
 
 #define VIBRA_OFF_VALUE	0
@@ -119,6 +123,16 @@ static int pwm_control_vibrator(struct pwm_vibrator_info *info,
 		vibrator_ldo_control(info, 1);
 	}
 	info->enable = value;
+	if (info->vdd_type && info->reports < 12) {
+		/* the level read back from the pad, and what the pad is connected to */
+		info->reports++;
+		udelay(50);
+		dev_info(info->dev, "motor %s: gpio %d level %d, pad 0x%x, pwm period %u duty %u\n",
+			 value ? "on" : "off", info->vib_ldo_en,
+			 gpio_get_value(info->vib_ldo_en),
+			 info->pad ? readl(info->pad) : 0,
+			 info->period, info->duty_cycle);
+	}
 	mutex_unlock(&info->vib_mutex);
 
 	return 0;
@@ -211,6 +225,9 @@ static int vibrator_probe(struct platform_device *pdev)
 		ret = gpio_direction_output(info->vib_ldo_en, 0);
 		dev_info(&pdev->dev, "motor supply on gpio %d: %d\n",
 			 info->vib_ldo_en, ret);
+		/* MFPR of GPIO20 */
+		if (info->vib_ldo_en == 20)
+			info->pad = ioremap(0xd401e000 + 0x12c, 4);
 	}
 
 	info->dev = &pdev->dev;

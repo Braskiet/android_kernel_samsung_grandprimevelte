@@ -219,20 +219,24 @@ out:
 }
 #endif
 
-static int touch(char *abs_path, mode_t mode) {
-	struct file *filp = filp_open(abs_path, O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW, mode);
-	if (IS_ERR(filp)) {
-		if (PTR_ERR(filp) == -EEXIST) {
-			return 0;
-		}
-		else {
-			printk(KERN_ERR "sdcardfs: failed to open(%s): %ld\n",
-						abs_path, PTR_ERR(filp));
-			return PTR_ERR(filp);
-		}
+/* Creates an empty file in the lower directory. The caller holds i_mutex of its parent, so a walk
+ * down from the root, as filp_open() does, would wait for that mutex for ever (seen with exfat). */
+static int touch(struct dentry *dir, const char *name, umode_t mode)
+{
+	struct dentry *dentry;
+	int err = 0;
+
+	mutex_lock(&dir->d_inode->i_mutex);
+	dentry = lookup_one_len(name, dir, strlen(name));
+	if (IS_ERR(dentry)) {
+		err = PTR_ERR(dentry);
+	} else {
+		if (!dentry->d_inode)
+			err = vfs_create(dir->d_inode, dentry, mode | S_IFREG, true);
+		dput(dentry);
 	}
-	filp_close(filp, current->files);
-	return 0;
+	mutex_unlock(&dir->d_inode->i_mutex);
+	return err;
 }
 
 static int sdcardfs_mkdir(struct inode *dir, struct dentry *dentry, umode_t mode)
@@ -245,10 +249,6 @@ static int sdcardfs_mkdir(struct inode *dir, struct dentry *dentry, umode_t mode
 	struct sdcardfs_sb_info *sbi = SDCARDFS_SB(dentry->d_sb);
 	const struct cred *saved_cred = NULL;
 	struct sdcardfs_inode_info *pi = SDCARDFS_I(dir);
-	char *page_buf;
-	char *nomedia_dir_name;
-	char *nomedia_fullpath;
-	int fullpath_namelen;
 	int touch_err = 0;
 
 	if(!check_caller_access_to_name(dir, dentry->d_name.name)) {
@@ -316,40 +316,9 @@ static int sdcardfs_mkdir(struct inode *dir, struct dentry *dentry, umode_t mode
 	/* When creating /Android/data and /Android/obb, mark them as .nomedia */
 	if (make_nomedia_in_obb ||
 		((pi->perm == PERM_ANDROID) && (!strcasecmp(dentry->d_name.name, "data")))) {
-
-		page_buf = (char *)__get_free_page(GFP_KERNEL);
-		if (!page_buf) {
-			printk(KERN_ERR "sdcardfs: failed to allocate page buf\n");
-			goto out;
-		}
-
-		nomedia_dir_name = d_absolute_path(&lower_path, page_buf, PAGE_SIZE);
-		if (IS_ERR(nomedia_dir_name)) {
-			free_page((unsigned long)page_buf);
-			printk(KERN_ERR "sdcardfs: failed to get .nomedia dir name\n");
-			goto out;
-		}
-
-		fullpath_namelen = page_buf + PAGE_SIZE - nomedia_dir_name - 1;
-		fullpath_namelen += strlen("/.nomedia");
-		nomedia_fullpath = kzalloc(fullpath_namelen + 1, GFP_KERNEL);
-		if (!nomedia_fullpath) {
-			free_page((unsigned long)page_buf);
-			printk(KERN_ERR "sdcardfs: failed to allocate .nomedia fullpath buf\n");
-			goto out;
-		}
-
-		strcpy(nomedia_fullpath, nomedia_dir_name);
-		free_page((unsigned long)page_buf);
-		strcat(nomedia_fullpath, "/.nomedia");
-		touch_err = touch(nomedia_fullpath, 0664);
-		if (touch_err) {
-			printk(KERN_ERR "sdcardfs: failed to touch(%s): %d\n",
-							nomedia_fullpath, touch_err);
-			kfree(nomedia_fullpath);
-			goto out;
-		}
-		kfree(nomedia_fullpath);
+		touch_err = touch(lower_path.dentry, ".nomedia", 0664);
+		if (touch_err)
+			printk(KERN_ERR "sdcardfs: failed to create .nomedia: %d\n", touch_err);
 	}
 out:
 	unlock_dir(lower_parent_dentry);
